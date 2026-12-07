@@ -44,6 +44,32 @@ export function useTracking({
     cbs.current = { onFix, onPoint, onError };
   }, [onFix, onPoint, onError]);
 
+  /** Keep the screen on while tracking, where supported (browsers pause GPS when it sleeps). */
+  const acquireWakeLock = useCallback(() => {
+    if (wakeLock.current) return;
+    const wl = (navigator as Navigator & { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } })
+      .wakeLock;
+    wl?.request("screen")
+      .then((lock) => {
+        if (watchId.current === null) void lock.release().catch(() => {});
+        else wakeLock.current = lock;
+      })
+      .catch(() => {});
+  }, []);
+
+  // The browser drops the wake lock whenever the page is hidden (tab switch, screen
+  // off); take it again when the page comes back while still tracking.
+  useEffect(() => {
+    if (!tracking) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      wakeLock.current = null; // already released by the browser
+      acquireWakeLock();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [tracking, acquireWakeLock]);
+
   const releaseWakeLock = () => {
     void wakeLock.current?.release().catch(() => {});
     wakeLock.current = null;
@@ -92,16 +118,8 @@ export function useTracking({
       },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
     );
-    // Browsers pause GPS when the screen sleeps; keep it awake where supported.
-    const wl = (navigator as Navigator & { wakeLock?: { request(type: "screen"): Promise<{ release(): Promise<void> }> } })
-      .wakeLock;
-    wl?.request("screen")
-      .then((lock) => {
-        if (watchId.current === null) void lock.release().catch(() => {});
-        else wakeLock.current = lock;
-      })
-      .catch(() => {});
-  }, [stop]);
+    acquireWakeLock();
+  }, [stop, acquireWakeLock]);
 
   const toggle = useCallback(() => (watchId.current === null ? start() : stop()), [start, stop]);
 
