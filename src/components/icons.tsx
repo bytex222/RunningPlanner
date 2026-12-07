@@ -81,6 +81,21 @@ export const LocationIcon = make(
   "M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4m8.94 3c-.46-4.17-3.77-7.48-7.94-7.94V1h-2v2.06C6.83 3.52 3.52 6.83 3.06 11H1v2h2.06c.46 4.17 3.77 7.48 7.94 7.94V23h2v-2.06c4.17-.46 7.48-3.77 7.94-7.94H23v-2zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7",
   "LocationIcon",
 );
+// Material "u_turn_left": out-and-back toggle
+export const OutAndBackIcon = make(
+  "M18 9v12h-2V9c0-2.21-1.79-4-4-4S8 6.79 8 9v4.17l1.59-1.59L11 13l-4 4-4-4 1.41-1.41L6 13.17V9c0-3.31 2.69-6 6-6s6 2.69 6 6",
+  "OutAndBackIcon",
+);
+// Material "radio_button_checked": record / track position
+export const TrackIcon = make(
+  "M12 7c-2.76 0-5 2.24-5 5s2.24 5 5 5 5-2.24 5-5-2.24-5-5-5m0-5C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2m0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8",
+  "TrackIcon",
+);
+// Material "add_location": add a point where you stand
+export const AddLocationIcon = make(
+  "M12 2C8.14 2 5 5.14 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.86-3.14-7-7-7m4 8h-3v3h-2v-3H8V8h3V5h2v3h3z",
+  "AddLocationIcon",
+);
 export const TerrainIcon = make("m14 6-3.75 5 2.85 3.8-1.6 1.2C9.81 13.75 7 10 7 10l-6 8h22z", "TerrainIcon");
 export const FitIcon = make(
   "M15 3l2.3 2.3-2.89 2.87 1.42 1.42L18.7 6.7 21 9V3zM3 9l2.3-2.3 2.87 2.89 1.42-1.42L6.7 5.3 9 3H3zm6 12l-2.3-2.3 2.89-2.87-1.42-1.42L5.3 17.3 3 15v6zm12-6l-2.3 2.3-2.87-2.89-1.42 1.42 2.89 2.87L15 21h6z",
@@ -105,6 +120,10 @@ export const FolderOpenIcon = make(
   "FolderOpenIcon",
 );
 export const DownloadIcon = make("M19 9h-4V3H9v6H5l7 7zM5 18v2h14v-2z", "DownloadIcon");
+export const PrintIcon = make(
+  "M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3m-3 11H8v-5h8zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1m-1-9H6v4h12z",
+  "PrintIcon",
+);
 export const UpIcon = make("M7 14l5-5 5 5z", "UpIcon");
 export const DownIcon = make("M7 10l5 5 5-5z", "DownIcon");
 

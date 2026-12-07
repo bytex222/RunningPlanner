@@ -106,3 +106,12 @@ export function makeWetlandPattern(id: string): ImageData | null {
   tuft(12 * s, 14 * s);
   return ctx.getImageData(0, 0, size, size);
 }
+
+/** Supply images the OpenFreeMap sprite lacks: our wetland patterns, otherwise an empty 1px image. */
+export function handleMissingImages(map: maplibregl.Map) {
+  map.on("styleimagemissing", (e: { id: string }) => {
+    if (map.hasImage(e.id)) return;
+    const pattern = makeWetlandPattern(e.id);
+    map.addImage(e.id, pattern ?? { width: 1, height: 1, data: new Uint8Array(4) });
+  });
+}

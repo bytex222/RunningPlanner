@@ -5,11 +5,22 @@ import * as maplibregl from "maplibre-gl";
 import type { Map as MlMap } from "maplibre-gl";
 import type { ElevationSample, LngLat, MapStyleId, RoutingMode, SearchResult, Units } from "@/types/route";
 import { useRoute } from "@/hooks/useRoute";
-import { bounds } from "@/lib/geo";
+import { useTracking } from "@/hooks/useTracking";
+import { bounds, simplifyTo } from "@/lib/geo";
 import { fetchElevationProfile } from "@/lib/elevation";
-import { decodeRoute, downloadText, encodeRoute, parseSavedRoute, toGpx, toSavedRoute } from "@/lib/serialize";
-import { ButtonGroup, ControlButton } from "@/components/controls";
 import {
+  decodeRoute,
+  downloadText,
+  encodeRoute,
+  looksLikeGpx,
+  parseGpx,
+  parseSavedRoute,
+  toGpx,
+  toSavedRoute,
+} from "@/lib/serialize";
+import { ButtonGroup, ControlButton, TooltipProvider } from "@/components/controls";
+import {
+  AddLocationIcon,
   BikeIcon,
   CarIcon,
   CloseIcon,
@@ -17,10 +28,12 @@ import {
   LinkIcon,
   LocationIcon,
   MenuIcon,
+  OutAndBackIcon,
   RedoIcon,
   ReverseIcon,
   StraightLineIcon,
   TerrainIcon,
+  TrackIcon,
   UndoIcon,
   WalkIcon,
   ZoomInIcon,
@@ -36,6 +49,7 @@ import AppMenu from "@/components/AppMenu";
 import Attributions from "@/components/Attributions";
 import DeleteTarget from "@/components/DeleteTarget";
 import ShortcutsDialog from "@/components/ShortcutsDialog";
+import PrintDialog from "@/components/PrintDialog";
 import { cn } from "@/lib/utils";
 
 const COMPACT_QUERY = "(max-width: 749.98px)";
@@ -60,6 +74,9 @@ const MODES: { id: RoutingMode; label: string; Icon: typeof WalkIcon }[] = [
 
 const MAP_STYLES: MapStyleId[] = ["roads", "terrain", "satellite"];
 
+/** Imported GPX tracks are simplified to at most this many editable points. */
+const MAX_IMPORT_POINTS = 250;
+
 export default function RunningPlanner() {
   const route = useRoute();
   const compact = useCompact();
@@ -72,6 +89,7 @@ export default function RunningPlanner() {
   const [menuOpenIn, setMenuOpenIn] = useState<boolean | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
   const [ctx, setCtx] = useState<MapContextEvent | null>(null);
   const [elevationFocus, setElevationFocus] = useState(0);
   const [drag, setDrag] = useState({ dragging: false, overDelete: false });
@@ -119,25 +137,63 @@ export default function RunningPlanner() {
     [map, line],
   );
 
-  const locate = useCallback(() => {
-    if (!map || !navigator.geolocation) return setGeo("error");
+  /** Move (or create) the blue "you are here" dot; optionally fly the map to it. */
+  const showUserPosition = useCallback(
+    (p: LngLat, how: "fly" | "ease" | "none" = "none") => {
+      if (!map) return;
+      setGeo("active");
+      if (!userMarker.current) {
+        const el = document.createElement("div");
+        el.style.cssText =
+          "width:14px;height:14px;border-radius:50%;background:#2196f3;border:2px solid #fff;box-shadow:0 0 0 6px rgba(33,150,243,.25)";
+        userMarker.current = new maplibregl.Marker({ element: el });
+      }
+      userMarker.current.setLngLat(p).addTo(map);
+      if (how === "fly") map.flyTo({ center: p, zoom: Math.max(map.getZoom(), 14) });
+      else if (how === "ease") map.easeTo({ center: p, duration: 500 });
+    },
+    [map],
+  );
+
+  /** One-shot position fix. */
+  const getPosition = useCallback((onOk: (p: LngLat) => void) => {
+    if (!navigator.geolocation) return setGeo("error");
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const p: LngLat = [pos.coords.longitude, pos.coords.latitude];
-        setGeo("active");
-        if (!userMarker.current) {
-          const el = document.createElement("div");
-          el.style.cssText =
-            "width:14px;height:14px;border-radius:50%;background:#2196f3;border:2px solid #fff;box-shadow:0 0 0 6px rgba(33,150,243,.25)";
-          userMarker.current = new maplibregl.Marker({ element: el });
-        }
-        userMarker.current.setLngLat(p).addTo(map);
-        map.flyTo({ center: p, zoom: Math.max(map.getZoom(), 14) });
-      },
+      (pos) => onOk([pos.coords.longitude, pos.coords.latitude]),
       () => setGeo("error"),
       { enableHighAccuracy: true, timeout: 10000 },
     );
-  }, [map]);
+  }, []);
+
+  const locate = useCallback(() => {
+    if (!map) return;
+    getPosition((p) => showUserPosition(p, "fly"));
+  }, [map, getPosition, showUserPosition]);
+
+  // ---------- live tracking: append GPS fixes to the route ----------
+  const routeRef = useRef(route);
+  useEffect(() => {
+    routeRef.current = route;
+  }, [route]);
+  // The map follows the runner until they pan it themselves.
+  const followRef = useRef(true);
+  const tracker = useTracking({
+    onFix: (p) => showUserPosition(p, followRef.current ? "ease" : "none"),
+    onPoint: (p) => routeRef.current.addPoint(p, "manual"),
+  });
+  const { toggle: toggleTrackingRaw, error: trackError } = tracker;
+  const toggleTracking = useCallback(() => {
+    followRef.current = true;
+    toggleTrackingRaw();
+  }, [toggleTrackingRaw]);
+  const geoState = trackError ? "error" : geo;
+
+  const addPointHere = useCallback(() => {
+    getPosition((p) => {
+      routeRef.current.addPoint(p);
+      showUserPosition(p, "fly");
+    });
+  }, [getPosition, showUserPosition]);
 
   const onSearchSelect = useCallback(
     (r: SearchResult) => {
@@ -159,6 +215,10 @@ export default function RunningPlanner() {
     m.on("moveend", update);
     // Any map movement dismisses an open context menu (it is anchored to a map position).
     m.on("movestart", () => setCtx(null));
+    // Panning by hand stops the map following the tracked position.
+    m.on("dragstart", () => {
+      followRef.current = false;
+    });
   }, []);
 
   // ---------- URL hash <-> route ----------
@@ -166,10 +226,10 @@ export default function RunningPlanner() {
   const loadFromHash = useCallback(() => {
     const m = /^#\/route\/(.+)$/.exec(window.location.hash);
     if (!m) return;
-    const pts = decodeRoute(decodeURIComponent(m[1]));
-    if (pts.length) {
-      route.load(pts);
-      fit(pts.map((p) => p.position));
+    const { points, outAndBack } = decodeRoute(decodeURIComponent(m[1]));
+    if (points.length) {
+      route.load(points, outAndBack);
+      fit(points.map((p) => p.position));
     }
   }, [route, fit]);
 
@@ -190,10 +250,10 @@ export default function RunningPlanner() {
 
   useEffect(() => {
     if (!hydrated.current) return;
-    const hash = waypoints.length ? `#/route/${encodeRoute(waypoints)}` : "#/create";
+    const hash = waypoints.length ? `#/route/${encodeRoute(waypoints, route.outAndBack)}` : "#/create";
     lastHash.current = hash;
     if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
-  }, [waypoints]);
+  }, [waypoints, route.outAndBack]);
 
   // ---------- elevation ----------
   useEffect(() => {
@@ -248,14 +308,25 @@ export default function RunningPlanner() {
 
   const saveRoute = useCallback(() => {
     if (!waypoints.length) return;
-    downloadText("route.json", JSON.stringify(toSavedRoute(waypoints, "Running Planner route"), null, 2), "application/json");
-  }, [waypoints]);
+    downloadText("route.json", JSON.stringify(toSavedRoute(waypoints, "Running Planner route", route.outAndBack), null, 2), "application/json");
+  }, [waypoints, route.outAndBack]);
 
+  /** Open a saved route (.json) or import a GPX track as an editable route. */
   const openRoute = useCallback(async (file: File) => {
-    const pts = parseSavedRoute(await file.text());
-    if (!pts?.length) return flash("That file isn't a saved route");
-    route.load(pts);
-    fit(pts.map((p) => p.position));
+    const text = await file.text();
+    if (looksLikeGpx(file.name, text)) {
+      const track = parseGpx(text);
+      if (!track?.length) return flash("No track found in that GPX file");
+      const pts = simplifyTo(track, MAX_IMPORT_POINTS);
+      // Straight legs keep the recorded geometry; change a leg's mode from its context menu.
+      route.load(pts.map((position) => ({ position, mode: "manual" as RoutingMode })));
+      fit(pts);
+      return;
+    }
+    const saved = parseSavedRoute(text);
+    if (!saved?.points.length) return flash("That file isn't a route or GPX");
+    route.load(saved.points, saved.outAndBack);
+    fit(saved.points.map((p) => p.position));
   }, [route, fit, flash]);
 
   // ---------- adding points (click, keyboard, context menu) ----------
@@ -275,6 +346,12 @@ export default function RunningPlanner() {
     );
   }, [compact, setMenuOpen]);
 
+  const canPrint = line.length > 1;
+  const openPrint = useCallback(() => {
+    if (canPrint) setPrintOpen(true);
+    else flash("Draw a route to print it");
+  }, [canPrint, flash]);
+
   const openElevation = useCallback(() => {
     setElevationOpen(true);
     setElevationFocus((n) => n + 1);
@@ -293,6 +370,8 @@ export default function RunningPlanner() {
         if (e.key === "Delete" || e.key === "Backspace") route.clear();
         else if (k === "z") route.undo();
         else if (k === "y") route.redo();
+        // The app page itself prints badly; offer the route print instead.
+        else if (k === "p") openPrint();
         else return;
         e.preventDefault();
         return;
@@ -303,6 +382,9 @@ export default function RunningPlanner() {
         case "z": case "Z": route.undo(); break;
         case "y": case "Y": route.redo(); break;
         case "v": case "V": route.reverse(); break;
+        case "o": case "O": if (waypoints.length > 1) route.toggleOutAndBack(); break;
+        case "t": case "T": toggleTracking(); break;
+        case "w": case "W": addPointHere(); break;
         case "f": case "F": fit(); break;
         case "Delete": case "Backspace": route.removeLast(); break;
         case "l": case "L": locate(); break;
@@ -312,6 +394,7 @@ export default function RunningPlanner() {
         case "s": case "S": setMapStyle((s) => MAP_STYLES[(MAP_STYLES.indexOf(s) + 1) % MAP_STYLES.length]); break;
         case "a": case "A": void share(); break;
         case "g": case "G": exportGpx(); break;
+        case "p": case "P": openPrint(); break;
         case ".": setMenuOpen((o) => !o); break;
         case "h": case "H": setHelpOpen(true); break;
         case "?": setShortcutsOpen(true); break;
@@ -325,7 +408,7 @@ export default function RunningPlanner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [route, cycleMode, fit, locate, share, exportGpx, map, setMenuOpen, focusSearch, openElevation]);
+  }, [route, waypoints.length, cycleMode, fit, locate, toggleTracking, addPointHere, share, exportGpx, openPrint, map, setMenuOpen, focusSearch, openElevation]);
 
 
   const mapLegs = useMemo(() => legs.map((l) => ({ coordinates: l.coordinates })), [legs]);
@@ -340,6 +423,8 @@ export default function RunningPlanner() {
       canRedo={route.canRedo}
       hasRoute={hasRoute}
       canReverse={waypoints.length > 1}
+      outAndBack={route.outAndBack}
+      tracking={tracker.tracking}
       mode={route.mode}
       units={units}
       mapStyle={mapStyle}
@@ -348,6 +433,7 @@ export default function RunningPlanner() {
       onUndo={route.undo}
       onRedo={route.redo}
       onReverse={route.reverse}
+      onToggleOutAndBack={route.toggleOutAndBack}
       onClear={route.clear}
       onSave={saveRoute}
       onOpen={() => fileRef.current?.click()}
@@ -358,14 +444,30 @@ export default function RunningPlanner() {
       onFit={() => fit()}
       onToggleElevation={() => setElevationOpen((o) => !o)}
       onLocate={locate}
+      onToggleTracking={toggleTracking}
+      onAddPointHere={addPointHere}
       onShare={() => void share()}
       onExportGpx={exportGpx}
+      onPrint={openPrint}
+      canPrint={canPrint}
       onShortcuts={() => setShortcutsOpen(true)}
     />
   );
 
   return (
-    <div className="absolute inset-0 flex h-full w-full flex-col">
+    <TooltipProvider delay={500}>
+    <div
+      className="absolute inset-0 flex h-full w-full flex-col"
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        const f = e.dataTransfer.files?.[0];
+        if (!f) return;
+        e.preventDefault();
+        void openRoute(f);
+      }}
+    >
       <div className="relative flex-1">
         <MapView
           waypoints={waypoints}
@@ -408,6 +510,14 @@ export default function RunningPlanner() {
                 <ControlButton label="Reverse route (V)" disabled={waypoints.length < 2} onClick={route.reverse}>
                   <ReverseIcon />
                 </ControlButton>
+                <ControlButton
+                  label="Out and back (O)"
+                  active={route.outAndBack}
+                  disabled={waypoints.length < 2}
+                  onClick={route.toggleOutAndBack}
+                >
+                  <OutAndBackIcon />
+                </ControlButton>
               </>
             )}
           </ButtonGroup>
@@ -448,19 +558,33 @@ export default function RunningPlanner() {
           <ButtonGroup as="nav" aria-label="map control">
             <ControlButton
               label="Show your location on the map (L)"
+              tooltipSide="top"
               onClick={locate}
-              className={cn(geo === "active" && "is-geo-active", geo === "error" && "is-geo-error")}
+              className={cn(geoState === "active" && "is-geo-active", geoState === "error" && "is-geo-error")}
             >
               <LocationIcon />
             </ControlButton>
             <ControlButton
+              label={tracker.tracking ? "Stop tracking (T)" : "Track your position as a route (T)"}
+              tooltipSide="top"
+              active={tracker.tracking}
+              onClick={toggleTracking}
+              className={cn(tracker.tracking && "is-geo-active")}
+            >
+              <TrackIcon />
+            </ControlButton>
+            <ControlButton label="Add point at your location (W)" tooltipSide="top" onClick={addPointHere}>
+              <AddLocationIcon />
+            </ControlButton>
+            <ControlButton
               label="Toggle elevation profile (E)"
+              tooltipSide="top"
               active={elevationOpen}
               onClick={() => setElevationOpen((o) => !o)}
             >
               <TerrainIcon />
             </ControlButton>
-            <ControlButton label="Fit route to viewport (F)" disabled={!hasRoute} onClick={() => fit()}>
+            <ControlButton label="Fit route to viewport (F)" tooltipSide="top" disabled={!hasRoute} onClick={() => fit()}>
               <FitIcon />
             </ControlButton>
           </ButtonGroup>
@@ -474,10 +598,10 @@ export default function RunningPlanner() {
         {/* Bottom-right: zoom / distance / attribution */}
         <div className="control-group right-0 bottom-0 z-[1] mr-[max(8px,env(safe-area-inset-right))]">
           <ButtonGroup as="nav" orientation="vertical" aria-label="zoom">
-            <ControlButton square label="Zoom in (+)" onClick={() => map?.zoomIn()}>
+            <ControlButton square label="Zoom in (+)" tooltipSide="left" onClick={() => map?.zoomIn()}>
               <ZoomInIcon />
             </ControlButton>
-            <ControlButton square label="Zoom out (-)" onClick={() => map?.zoomOut()}>
+            <ControlButton square label="Zoom out (-)" tooltipSide="left" onClick={() => map?.zoomOut()}>
               <ZoomOutIcon />
             </ControlButton>
           </ButtonGroup>
@@ -524,6 +648,17 @@ export default function RunningPlanner() {
         />
       )}
 
+      {printOpen && (
+        <PrintDialog
+          onClose={() => setPrintOpen(false)}
+          line={line}
+          units={units}
+          mapStyle={mapStyle}
+          distance={distance}
+          showMarkers={showMarkers}
+          elevation={elevationCurrent && !elevation.error && elevation.samples.length ? elevation.samples : null}
+        />
+      )}
       <ShortcutsDialog
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
@@ -543,7 +678,7 @@ export default function RunningPlanner() {
       <input
         ref={fileRef}
         type="file"
-        accept=".json,application/json"
+        accept=".json,.gpx,application/json,application/gpx+xml"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -552,5 +687,6 @@ export default function RunningPlanner() {
         }}
       />
     </div>
+    </TooltipProvider>
   );
 }

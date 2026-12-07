@@ -5,17 +5,23 @@ import type { LngLat, RouteLeg, RoutingMode, Waypoint } from "@/types/route";
 import { routeLeg, straightLeg } from "@/lib/routing";
 import { flattenLegs, totalDistance } from "@/lib/geo";
 
+interface RouteState {
+  waypoints: Waypoint[];
+  /** Mirror the route back to the start. */
+  outAndBack: boolean;
+}
+
 interface History {
-  past: Waypoint[][];
-  present: Waypoint[];
-  future: Waypoint[][];
+  past: RouteState[];
+  present: RouteState;
+  future: RouteState[];
 }
 
 type Action =
-  | { type: "commit"; next: Waypoint[] }
+  | { type: "commit"; next: RouteState }
   | { type: "undo" }
   | { type: "redo" }
-  | { type: "replacePresent"; next: Waypoint[] };
+  | { type: "replacePresent"; next: RouteState };
 
 function reducer(h: History, a: Action): History {
   switch (a.type) {
@@ -35,13 +41,34 @@ function reducer(h: History, a: Action): History {
 let idSeq = 0;
 const newId = () => `wp${++idSeq}-${Date.now().toString(36)}`;
 
-const legKey = (a: Waypoint, b: Waypoint) =>
-  `${b.mode}|${a.position[0].toFixed(6)},${a.position[1].toFixed(6)}|${b.position[0].toFixed(6)},${b.position[1].toFixed(6)}`;
+/** One leg to route: from `a` to `b` using `mode`. */
+type LegPair = { a: LngLat; b: LngLat; mode: RoutingMode };
+
+const legKey = ({ a, b, mode }: LegPair) =>
+  `${mode}|${a[0].toFixed(6)},${a[1].toFixed(6)}|${b[0].toFixed(6)},${b[1].toFixed(6)}`;
+
+function outboundPairs(w: Waypoint[]): LegPair[] {
+  const out: LegPair[] = [];
+  for (let i = 1; i < w.length; i++) out.push({ a: w[i - 1].position, b: w[i].position, mode: w[i].mode });
+  return out;
+}
+
+/** Return trip: each outbound leg reversed, last leg first, keeping its mode. */
+function returnPairs(w: Waypoint[]): LegPair[] {
+  const out: LegPair[] = [];
+  for (let i = w.length - 2; i >= 0; i--) out.push({ a: w[i + 1].position, b: w[i].position, mode: w[i + 1].mode });
+  return out;
+}
 
 export interface UseRoute {
   waypoints: Waypoint[];
+  /** Outbound legs; leg i arrives at waypoint i+1. */
   legs: RouteLeg[];
-  /** Full route geometry (all legs flattened). */
+  /** Return legs when `outAndBack` is on (empty otherwise). */
+  returnLegs: RouteLeg[];
+  outAndBack: boolean;
+  toggleOutAndBack: () => void;
+  /** Full route geometry (all legs, including the return trip, flattened). */
   line: LngLat[];
   /** metres */
   distance: number;
@@ -65,11 +92,15 @@ export interface UseRoute {
   undo: () => void;
   redo: () => void;
   /** Replace the whole route (e.g. from a shared link or opened file). */
-  load: (points: { position: LngLat; mode: RoutingMode }[]) => void;
+  load: (points: { position: LngLat; mode: RoutingMode }[], outAndBack?: boolean) => void;
 }
 
 export function useRoute(): UseRoute {
-  const [hist, dispatch] = useReducer(reducer, { past: [], present: [], future: [] });
+  const [hist, dispatch] = useReducer(reducer, {
+    past: [],
+    present: { waypoints: [], outAndBack: false },
+    future: [],
+  });
   const [mode, setMode] = useState<RoutingMode>("foot");
   // Routed legs keyed by mode + endpoints; immutable Map so undo/redo reuse results without refetching.
   const [cache, setCache] = useState<ReadonlyMap<string, RouteLeg>>(() => new Map());
@@ -79,47 +110,51 @@ export function useRoute(): UseRoute {
     cacheRef.current = cache;
   }, [cache]);
 
-  const waypoints = hist.present;
+  const { waypoints, outAndBack } = hist.present;
+
+  const pairs = useMemo(() => {
+    const out = outboundPairs(waypoints);
+    const back = outAndBack ? returnPairs(waypoints) : [];
+    return { out, back };
+  }, [waypoints, outAndBack]);
 
   // Kick off routing for any leg not yet cached.
   useEffect(() => {
-    for (let i = 1; i < waypoints.length; i++) {
-      const a = waypoints[i - 1];
-      const b = waypoints[i];
-      const key = legKey(a, b);
+    for (const pair of [...pairs.out, ...pairs.back]) {
+      const key = legKey(pair);
       if (cacheRef.current.has(key) || inflight.current.has(key)) continue;
       inflight.current.add(key);
-      routeLeg(a.position, b.position, b.mode)
-        .catch(() => straightLeg(a.position, b.position))
+      routeLeg(pair.a, pair.b, pair.mode)
+        .catch(() => straightLeg(pair.a, pair.b))
         .then((leg) => {
           inflight.current.delete(key);
           setCache((prev) => new Map(prev).set(key, leg));
         });
     }
-  }, [waypoints]);
+  }, [pairs]);
 
-  const { legs, routing } = useMemo(() => {
-    const out: RouteLeg[] = [];
-    let pending = false;
-    for (let i = 1; i < waypoints.length; i++) {
-      const a = waypoints[i - 1];
-      const b = waypoints[i];
-      const hit = cache.get(legKey(a, b));
-      if (hit) out.push(hit);
-      else {
-        pending = true;
-        out.push({ ...straightLeg(a.position, b.position), mode: b.mode });
-      }
-    }
-    return { legs: out, routing: pending };
-  }, [waypoints, cache]);
+  const { legs, returnLegs, routing } = useMemo(() => {
+    // Legs still being routed show as straight placeholders.
+    const resolve = (list: LegPair[]) =>
+      list.map((pair): RouteLeg => cache.get(legKey(pair)) ?? { ...straightLeg(pair.a, pair.b), mode: pair.mode });
+    const routing = [...pairs.out, ...pairs.back].some((pair) => !cache.has(legKey(pair)));
+    return { legs: resolve(pairs.out), returnLegs: resolve(pairs.back), routing };
+  }, [pairs, cache]);
 
   const line = useMemo(() => {
     if (waypoints.length === 1) return [waypoints[0].position];
-    return flattenLegs(legs);
-  }, [legs, waypoints]);
+    return flattenLegs([...legs, ...returnLegs]);
+  }, [legs, returnLegs, waypoints]);
 
-  const commit = useCallback((next: Waypoint[]) => dispatch({ type: "commit", next }), []);
+  const commit = useCallback(
+    (next: Waypoint[]) => dispatch({ type: "commit", next: { waypoints: next, outAndBack } }),
+    [outAndBack],
+  );
+
+  const toggleOutAndBack = useCallback(
+    () => dispatch({ type: "commit", next: { waypoints, outAndBack: !outAndBack } }),
+    [waypoints, outAndBack],
+  );
 
   const addPoint = useCallback(
     (p: LngLat, m?: RoutingMode) => commit([...waypoints, { id: newId(), position: p, mode: m ?? mode }]),
@@ -186,16 +221,22 @@ export function useRoute(): UseRoute {
   const undo = useCallback(() => dispatch({ type: "undo" }), []);
   const redo = useCallback(() => dispatch({ type: "redo" }), []);
   const load = useCallback(
-    (points: { position: LngLat; mode: RoutingMode }[]) =>
-      commit(points.map((p) => ({ id: newId(), position: p.position, mode: p.mode }))),
-    [commit],
+    (points: { position: LngLat; mode: RoutingMode }[], ob = false) =>
+      dispatch({
+        type: "commit",
+        next: { waypoints: points.map((p) => ({ id: newId(), position: p.position, mode: p.mode })), outAndBack: ob },
+      }),
+    [],
   );
 
   return {
     waypoints,
     legs,
+    returnLegs,
+    outAndBack,
+    toggleOutAndBack,
     line,
-    distance: totalDistance(legs),
+    distance: totalDistance(legs) + totalDistance(returnLegs),
     routing,
     mode,
     setMode,

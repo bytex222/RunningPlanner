@@ -10,10 +10,10 @@ import type {
 } from "maplibre-gl";
 import type { LngLat, MapStyleId, Waypoint } from "@/types/route";
 import { distanceMarkers } from "@/lib/geo";
-import { applyBasemapMode, getBasemapStyle, makeWetlandPattern } from "@/lib/terrain";
+import { applyBasemapMode, getBasemapStyle, handleMissingImages } from "@/lib/terrain";
 
 // Worker is copied to /public by scripts/copy-maplibre-worker.mjs (predev/prebuild).
-if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+if (typeof window !== "undefined") maplibregl.setWorkerUrl(`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/maplibre/maplibre-gl-worker.mjs`);
 
 export type MapContextTarget =
   | { kind: "line"; legIndex: number }
@@ -445,12 +445,7 @@ export default function MapView(props: MapViewProps) {
       if (loadedRef.current) onStyleReady();
     });
 
-    // Images the OpenFreeMap sprite lacks: our generated wetland patterns, otherwise an empty 1px image.
-    map.on("styleimagemissing", (e: { id: string }) => {
-      if (map.hasImage(e.id)) return;
-      const pattern = makeWetlandPattern(e.id);
-      map.addImage(e.id, pattern ?? { width: 1, height: 1, data: new Uint8Array(4) });
-    });
+    handleMissingImages(map);
 
     // ---- helpers ----
     const hasLayer = (id: string) => !!map.getLayer(id);

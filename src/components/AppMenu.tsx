@@ -3,6 +3,7 @@
 import { useEffect, useRef, type ComponentType, type ReactNode, type SVGProps } from "react";
 import type { MapStyleId, RoutingMode, Units } from "@/types/route";
 import {
+  AddLocationIcon,
   CheckIcon,
   CloseIcon,
   DownloadIcon,
@@ -10,10 +11,13 @@ import {
   FolderOpenIcon,
   LinkIcon,
   LocationIcon,
+  OutAndBackIcon,
+  PrintIcon,
   RedoIcon,
   ReverseIcon,
   SaveIcon,
   TerrainIcon,
+  TrackIcon,
   UndoIcon,
 } from "@/components/icons";
 import { cn } from "@/lib/utils";
@@ -27,6 +31,8 @@ export interface AppMenuProps {
   canRedo: boolean;
   hasRoute: boolean;
   canReverse: boolean;
+  outAndBack: boolean;
+  tracking: boolean;
   mode: RoutingMode;
   units: Units;
   mapStyle: MapStyleId;
@@ -35,6 +41,7 @@ export interface AppMenuProps {
   onUndo(): void;
   onRedo(): void;
   onReverse(): void;
+  onToggleOutAndBack(): void;
   onClear(): void;
   onSave(): void;
   onOpen(): void;
@@ -45,8 +52,12 @@ export interface AppMenuProps {
   onFit(): void;
   onToggleElevation(): void;
   onLocate(): void;
+  onToggleTracking(): void;
+  onAddPointHere(): void;
   onShare(): void;
   onExportGpx(): void;
+  onPrint(): void;
+  canPrint: boolean;
   onShortcuts(): void;
 }
 
@@ -187,6 +198,16 @@ export default function AppMenu(p: AppMenuProps) {
         />
       </Li>
       <Li>
+        <Item
+          label="Out and back"
+          role="menuitemcheckbox"
+          checked={p.outAndBack}
+          icon={p.outAndBack ? CheckIcon : OutAndBackIcon}
+          disabled={!p.canReverse}
+          onSelect={run(p.onToggleOutAndBack)}
+        />
+      </Li>
+      <Li>
         <Item label="Clear route" icon={CloseIcon} disabled={!p.hasRoute} onSelect={run(p.onClear)} />
       </Li>
 
@@ -195,7 +216,7 @@ export default function AppMenu(p: AppMenuProps) {
         <Item label="Save route" icon={SaveIcon} disabled={!p.hasRoute} onSelect={run(p.onSave)} />
       </Li>
       <Li>
-        <Item label="Open route" icon={FolderOpenIcon} onSelect={run(p.onOpen)} />
+        <Item label="Open route / GPX…" icon={FolderOpenIcon} onSelect={run(p.onOpen)} />
       </Li>
 
       <Subheader>Routing</Subheader>
@@ -260,6 +281,18 @@ export default function AppMenu(p: AppMenuProps) {
       <Li>
         <Item label="Find your location" icon={LocationIcon} onSelect={run(p.onLocate)} />
       </Li>
+      <Li>
+        <Item
+          label={p.tracking ? "Stop tracking" : "Track my position as route"}
+          icon={TrackIcon}
+          role="menuitemcheckbox"
+          checked={p.tracking}
+          onSelect={run(p.onToggleTracking)}
+        />
+      </Li>
+      <Li>
+        <Item label="Add point at my location" icon={AddLocationIcon} onSelect={run(p.onAddPointHere)} />
+      </Li>
 
       <Divider />
       <Li>
@@ -271,6 +304,14 @@ export default function AppMenu(p: AppMenuProps) {
           icon={DownloadIcon}
           disabled={!p.hasRoute}
           onSelect={run(p.onExportGpx)}
+        />
+      </Li>
+      <Li>
+        <Item
+          label="Print / save image…"
+          icon={PrintIcon}
+          disabled={!p.canPrint}
+          onSelect={run(p.onPrint)}
         />
       </Li>
 

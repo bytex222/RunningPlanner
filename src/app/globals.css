@@ -277,6 +277,33 @@ body {
   pointer-events: none;
 }
 
+/* Toolbar button tooltips (Base UI Tooltip): same look as .ctrl-tooltip */
+.ctrl-btn-tooltip-positioner {
+  z-index: 1000;
+}
+.ctrl-btn-tooltip {
+  font-size: 10px;
+  color: #fff;
+  background-color: var(--color-tooltip);
+  padding: 4px 8px;
+  line-height: 1.4;
+  border-radius: 4px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 120ms;
+}
+.ctrl-btn-tooltip[data-starting-style],
+.ctrl-btn-tooltip[data-ending-style] {
+  opacity: 0;
+}
+/* Touch-only devices never show button tooltips. */
+@media (any-hover: none) {
+  .ctrl-btn-tooltip-positioner {
+    display: none;
+  }
+}
+
 }
 
 /* MapLibre: hide default attribution (we render our own) */

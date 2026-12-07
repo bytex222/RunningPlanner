@@ -109,3 +109,57 @@ export function bounds(coords: LngLat[]): [LngLat, LngLat] | null {
   }
   return [[w, s], [e, n]];
 }
+
+/**
+ * Douglas–Peucker simplification with a tolerance in metres (local
+ * equirectangular projection, accurate enough at route scale). Keeps endpoints.
+ */
+export function simplify(coords: LngLat[], toleranceM: number): LngLat[] {
+  if (coords.length < 3) return coords.slice();
+  const lat0 = rad(coords[0][1]);
+  const kx = R * rad(1) * Math.cos(lat0);
+  const ky = R * rad(1);
+  const xy = coords.map(([x, y]) => [x * kx, y * ky] as const);
+  const keep = new Uint8Array(coords.length);
+  keep[0] = keep[coords.length - 1] = 1;
+  const tol2 = toleranceM * toleranceM;
+  const stack: [number, number][] = [[0, coords.length - 1]];
+  while (stack.length) {
+    const [s, e] = stack.pop()!;
+    const [ax, ay] = xy[s];
+    const [bx, by] = xy[e];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    let maxD = -1;
+    let idx = -1;
+    for (let i = s + 1; i < e; i++) {
+      const [px, py] = xy[i];
+      let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      const ex = px - (ax + t * dx);
+      const ey = py - (ay + t * dy);
+      const d = ex * ex + ey * ey;
+      if (d > maxD) {
+        maxD = d;
+        idx = i;
+      }
+    }
+    if (idx >= 0 && maxD > tol2) {
+      keep[idx] = 1;
+      stack.push([s, idx], [idx, e]);
+    }
+  }
+  return coords.filter((_, i) => keep[i]);
+}
+
+/** Simplify until there are at most `maxPoints`, doubling the tolerance from `startM`. */
+export function simplifyTo(coords: LngLat[], maxPoints: number, startM = 5): LngLat[] {
+  let tol = startM;
+  let out = simplify(coords, tol);
+  while (out.length > maxPoints && tol < 1e6) {
+    tol *= 2;
+    out = simplify(coords, tol);
+  }
+  return out;
+}
