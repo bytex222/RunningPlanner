@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LngLat } from "@/types/route";
 import { haversine } from "@/lib/geo";
+import { geolocationErrorMessage, geolocationUnavailableReason } from "@/lib/geolocation";
 
 /** Ignore fixes less accurate than this (metres). */
 const MAX_ACCURACY_M = 30;
@@ -21,23 +22,27 @@ export interface UseTracking {
  * Follow the device's GPS position. Every fix goes to `onFix` (e.g. to move a
  * marker); fixes that are accurate enough and far enough from the last
  * recorded one go to `onPoint` so they can be appended to the route.
+ * Failures go to `onError` with a user-facing explanation; `fatal` means
+ * tracking has stopped (e.g. permission denied) rather than still retrying.
  */
 export function useTracking({
   onFix,
   onPoint,
+  onError,
 }: {
   onFix: (p: LngLat) => void;
   onPoint: (p: LngLat) => void;
+  onError?: (message: string, fatal: boolean) => void;
 }): UseTracking {
   const [tracking, setTracking] = useState(false);
   const [error, setError] = useState(false);
   const watchId = useRef<number | null>(null);
   const last = useRef<LngLat | null>(null);
   const wakeLock = useRef<{ release(): Promise<void> } | null>(null);
-  const cbs = useRef({ onFix, onPoint });
+  const cbs = useRef({ onFix, onPoint, onError });
   useEffect(() => {
-    cbs.current = { onFix, onPoint };
-  }, [onFix, onPoint]);
+    cbs.current = { onFix, onPoint, onError };
+  }, [onFix, onPoint, onError]);
 
   const releaseWakeLock = () => {
     void wakeLock.current?.release().catch(() => {});
@@ -54,8 +59,10 @@ export function useTracking({
 
   const start = useCallback(() => {
     if (watchId.current !== null) return;
-    if (typeof navigator === "undefined" || !navigator.geolocation) {
+    const unavailable = geolocationUnavailableReason();
+    if (unavailable) {
       setError(true);
+      cbs.current.onError?.(unavailable, true);
       return;
     }
     setError(false);
@@ -74,7 +81,14 @@ export function useTracking({
       (err) => {
         setError(true);
         // Permission denied is final; other errors (timeout, no signal) may recover.
-        if (err.code === err.PERMISSION_DENIED) stop();
+        const fatal = err.code === err.PERMISSION_DENIED;
+        if (fatal) stop();
+        cbs.current.onError?.(
+          fatal || err.code !== err.TIMEOUT
+            ? geolocationErrorMessage(err)
+            : "Weak GPS signal — still trying to find your position…",
+          fatal,
+        );
       },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 },
     );

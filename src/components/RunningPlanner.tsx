@@ -7,6 +7,7 @@ import type { ElevationSample, LngLat, MapStyleId, RoutingMode, SearchResult, Un
 import { useRoute } from "@/hooks/useRoute";
 import { useTracking } from "@/hooks/useTracking";
 import { bounds, simplifyTo } from "@/lib/geo";
+import { geolocationErrorMessage, geolocationUnavailableReason } from "@/lib/geolocation";
 import { fetchElevationProfile } from "@/lib/elevation";
 import {
   decodeRoute,
@@ -121,10 +122,15 @@ export default function RunningPlanner() {
     [compact],
   );
 
-  const flash = useCallback((msg: string) => {
+  const toastTimer = useRef<number | undefined>(undefined);
+  /** Show a toast; it replaces any current one and hides after `ms`. */
+  const flash = useCallback((msg: string, ms = 2500) => {
+    window.clearTimeout(toastTimer.current);
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 2500);
+    toastTimer.current = window.setTimeout(() => setToast((t) => (t === msg ? null : t)), ms);
   }, []);
+  /** Hide the toast, but only if it is still showing `msg`. */
+  const dismissToast = useCallback((msg: string) => setToast((t) => (t === msg ? null : t)), []);
 
   // ---------- map helpers ----------
   const fit = useCallback(
@@ -155,15 +161,31 @@ export default function RunningPlanner() {
     [map],
   );
 
-  /** One-shot position fix. */
-  const getPosition = useCallback((onOk: (p: LngLat) => void) => {
-    if (!navigator.geolocation) return setGeo("error");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => onOk([pos.coords.longitude, pos.coords.latitude]),
-      () => setGeo("error"),
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
-  }, []);
+  /** One-shot position fix, with on-screen progress and failure messages. */
+  const getPosition = useCallback(
+    (onOk: (p: LngLat) => void) => {
+      const unavailable = geolocationUnavailableReason();
+      if (unavailable) {
+        setGeo("error");
+        flash(unavailable, 6000);
+        return;
+      }
+      const pending = "Finding your location…";
+      flash(pending, 15000);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          dismissToast(pending);
+          onOk([pos.coords.longitude, pos.coords.latitude]);
+        },
+        (err) => {
+          setGeo("error");
+          flash(geolocationErrorMessage(err), 6000);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
+      );
+    },
+    [flash, dismissToast],
+  );
 
   const locate = useCallback(() => {
     if (!map) return;
@@ -177,15 +199,22 @@ export default function RunningPlanner() {
   }, [route]);
   // The map follows the runner until they pan it themselves.
   const followRef = useRef(true);
+  const trackPending = "Tracking started — waiting for GPS…";
   const tracker = useTracking({
-    onFix: (p) => showUserPosition(p, followRef.current ? "ease" : "none"),
+    onFix: (p) => {
+      dismissToast(trackPending);
+      showUserPosition(p, followRef.current ? "ease" : "none");
+    },
     onPoint: (p) => routeRef.current.addPoint(p, "manual"),
+    onError: (msg) => flash(msg, 6000),
   });
-  const { toggle: toggleTrackingRaw, error: trackError } = tracker;
+  const { toggle: toggleTrackingRaw, error: trackError, tracking: isTracking } = tracker;
   const toggleTracking = useCallback(() => {
     followRef.current = true;
+    if (isTracking) flash("Tracking stopped");
+    else if (!geolocationUnavailableReason()) flash(trackPending, 20000);
     toggleTrackingRaw();
-  }, [toggleTrackingRaw]);
+  }, [toggleTrackingRaw, isTracking, flash]);
   const geoState = trackError ? "error" : geo;
 
   const addPointHere = useCallback(() => {
@@ -612,7 +641,7 @@ export default function RunningPlanner() {
         {toast && (
           <div
             role="status"
-            className="pointer-events-none absolute bottom-24 left-1/2 z-[60] -translate-x-1/2 rounded-[4px] bg-[#323232] px-4 py-2.5 text-sm text-white shadow-6"
+            className="pointer-events-none absolute bottom-24 left-1/2 z-[60] w-max max-w-[min(420px,calc(100vw-32px))] -translate-x-1/2 rounded-[4px] bg-[#323232] px-4 py-2.5 text-center text-sm text-white shadow-6"
           >
             {toast}
           </div>
