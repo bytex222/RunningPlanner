@@ -40,7 +40,7 @@ export async function searchPlaces(
     const e = p.extent;
     return {
       id: `${p.osm_type ?? "x"}${p.osm_id ?? i}`,
-      name: p.name ?? street ?? q,
+      name: p.name || street || q,
       label: [...new Set(parts)].join(", "),
       position: f.geometry.coordinates,
       bbox: e ? [e[0], e[3], e[2], e[1]] : undefined,
