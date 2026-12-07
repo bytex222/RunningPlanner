@@ -26,7 +26,9 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from "@/components/icons";
-import MapView from "@/components/MapView";
+import MapView, { type MapContextEvent } from "@/components/MapView";
+import MapContextMenu from "@/components/MapContextMenu";
+import HelpDialog from "@/components/HelpDialog";
 import SearchBox from "@/components/SearchBox";
 import DistanceBadge from "@/components/DistanceBadge";
 import ElevationProfile from "@/components/ElevationProfile";
@@ -56,8 +58,7 @@ const MODES: { id: RoutingMode; label: string; Icon: typeof WalkIcon }[] = [
   { id: "manual", label: "Draw straight lines (R)", Icon: StraightLineIcon },
 ];
 
-const HILLSHADE_SOURCE = "terrain-dem";
-const HILLSHADE_LAYER = "terrain-hillshade";
+const MAP_STYLES: MapStyleId[] = ["roads", "terrain", "satellite"];
 
 export default function RunningPlanner() {
   const route = useRoute();
@@ -70,6 +71,9 @@ export default function RunningPlanner() {
   // Remember which layout the menu was opened in, so switching layout closes it.
   const [menuOpenIn, setMenuOpenIn] = useState<boolean | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [ctx, setCtx] = useState<MapContextEvent | null>(null);
+  const [elevationFocus, setElevationFocus] = useState(0);
   const [drag, setDrag] = useState({ dragging: false, overDelete: false });
   const [hoverPoint, setHoverPoint] = useState<{ position: LngLat; label: string } | null>(null);
   const [geo, setGeo] = useState<"idle" | "active" | "error">("idle");
@@ -153,42 +157,9 @@ export default function RunningPlanner() {
     };
     update();
     m.on("moveend", update);
+    // Any map movement dismisses an open context menu (it is anchored to a map position).
+    m.on("movestart", () => setCtx(null));
   }, []);
-
-  // ---------- terrain (hillshade) style ----------
-  useEffect(() => {
-    if (!map) return;
-    const apply = () => {
-      const want = mapStyle === "terrain";
-      const has = !!map.getLayer(HILLSHADE_LAYER);
-      if (want && !has) {
-        if (!map.getSource(HILLSHADE_SOURCE)) {
-          map.addSource(HILLSHADE_SOURCE, {
-            type: "raster-dem",
-            tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
-            encoding: "terrarium",
-            tileSize: 256,
-            maxzoom: 15,
-            attribution: "Terrain tiles: Mapzen / AWS Open Data",
-          });
-        }
-        const before = map.getLayer("route-casing") ? "route-casing" : undefined;
-        map.addLayer(
-          {
-            id: HILLSHADE_LAYER,
-            type: "hillshade",
-            source: HILLSHADE_SOURCE,
-            paint: { "hillshade-exaggeration": 0.5, "hillshade-shadow-color": "#5a5a5a" },
-          },
-          before,
-        );
-      } else if (!want && has) {
-        map.removeLayer(HILLSHADE_LAYER);
-      }
-    };
-    if (map.isStyleLoaded()) apply();
-    else map.once("idle", apply);
-  }, [map, mapStyle]);
 
   // ---------- URL hash <-> route ----------
   const lastHash = useRef<string | null>(null);
@@ -287,35 +258,65 @@ export default function RunningPlanner() {
     fit(pts.map((p) => p.position));
   }, [route, fit, flash]);
 
-  // ---------- keyboard shortcuts ----------
+  // ---------- adding points (click, keyboard, context menu) ----------
+  const addPoint = useCallback(
+    (p: LngLat, opts?: { straight?: boolean }) => route.addPoint(p, opts?.straight ? "manual" : undefined),
+    [route],
+  );
+  const followRoadsMode: RoutingMode = route.mode === "manual" ? "foot" : route.mode;
+  const ctxTarget = (e: MapContextEvent): LngLat => e.lngLat;
+  const closeCtx = useCallback(() => setCtx(null), []);
+
+  const focusSearch = useCallback(() => {
+    if (compact) setMenuOpen(true);
+    // The drawer's search box mounts on open; wait a frame for it.
+    window.requestAnimationFrame(() =>
+      document.querySelector<HTMLInputElement>('form[role="search"] input')?.focus(),
+    );
+  }, [compact, setMenuOpen]);
+
+  const openElevation = useCallback(() => {
+    setElevationOpen(true);
+    setElevationFocus((n) => n + 1);
+  }, []);
+
+  // ---------- keyboard shortcuts (see ShortcutsDialog for the list) ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      // Modal dialogs own the keyboard while open.
+      if (t?.closest("dialog") || document.querySelector("dialog[open]")) return;
       if (e.altKey || e.metaKey) return;
       if (e.ctrlKey) {
-        if (e.key === "Delete") {
-          e.preventDefault();
-          route.clear();
-        } else if (e.key.toLowerCase() === "z") {
-          e.preventDefault();
-          route.undo();
-        } else if (e.key.toLowerCase() === "y") {
-          e.preventDefault();
-          route.redo();
-        }
+        const k = e.key.toLowerCase();
+        if (e.key === "Delete" || e.key === "Backspace") route.clear();
+        else if (k === "z") route.undo();
+        else if (k === "y") route.redo();
+        else return;
+        e.preventDefault();
         return;
       }
+      // Let focused buttons/links keep Space/Enter; arrows belong to the focused map/profile.
       switch (e.key) {
+        case "/": focusSearch(); break;
         case "z": case "Z": route.undo(); break;
         case "y": case "Y": route.redo(); break;
         case "v": case "V": route.reverse(); break;
-        case "r": case "R": cycleMode(); break;
         case "f": case "F": fit(); break;
-        case "e": case "E": setElevationOpen((o) => !o); break;
+        case "Delete": case "Backspace": route.removeLast(); break;
         case "l": case "L": locate(); break;
+        case "u": case "U": setUnits((u) => (u === "km" ? "mi" : "km")); break;
+        case "d": case "D": setShowMarkers((m) => !m); break;
+        case "r": case "R": cycleMode(); break;
+        case "s": case "S": setMapStyle((s) => MAP_STYLES[(MAP_STYLES.indexOf(s) + 1) % MAP_STYLES.length]); break;
         case "a": case "A": void share(); break;
+        case "g": case "G": exportGpx(); break;
         case ".": setMenuOpen((o) => !o); break;
+        case "h": case "H": setHelpOpen(true); break;
+        case "?": setShortcutsOpen(true); break;
+        case "m": case "M": map?.getCanvas().focus(); break;
+        case "e": case "E": openElevation(); break;
         case "+": case "=": map?.zoomIn(); break;
         case "-": case "_": map?.zoomOut(); break;
         default: return;
@@ -324,7 +325,7 @@ export default function RunningPlanner() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [route, cycleMode, fit, locate, share, map, setMenuOpen]);
+  }, [route, cycleMode, fit, locate, share, exportGpx, map, setMenuOpen, focusSearch, openElevation]);
 
 
   const mapLegs = useMemo(() => legs.map((l) => ({ coordinates: l.coordinates })), [legs]);
@@ -371,10 +372,16 @@ export default function RunningPlanner() {
           line={line}
           legs={mapLegs}
           units={units}
+          mapStyle={mapStyle}
           showDistanceMarkers={showMarkers}
           hoverPoint={elevationOpen ? hoverPoint : null}
+          selection={ctx ? { legIndex: ctx.kind === "line" ? ctx.legIndex : undefined, point: ctxTarget(ctx) } : null}
+          onContextMenu={(e) =>
+            // A point's menu reports (and copies) the point's own coordinates, not the pointer's.
+            setCtx(e.kind === "waypoint" ? { ...e, lngLat: waypoints[e.waypointIndex]?.position ?? e.lngLat } : e)
+          }
           onMapReady={onMapReady}
-          onAddPoint={route.addPoint}
+          onAddPoint={addPoint}
           onMovePoint={route.movePoint}
           onInsertPoint={route.insertPoint}
           onRemovePoint={route.removePoint}
@@ -475,7 +482,7 @@ export default function RunningPlanner() {
             </ControlButton>
           </ButtonGroup>
           <DistanceBadge metres={distance} units={units} onToggleUnits={() => setUnits((u) => (u === "km" ? "mi" : "km"))} />
-          <Attributions onHelp={() => setShortcutsOpen(true)} />
+          <Attributions esri={mapStyle === "satellite"} onHelp={() => setHelpOpen(true)} />
         </div>
 
         {toast && (
@@ -496,10 +503,43 @@ export default function RunningPlanner() {
           onRetry={() => setElevationNonce((n) => n + 1)}
           units={units}
           onHover={setHoverPoint}
+          onClose={() => setElevationOpen(false)}
+          focusNonce={elevationFocus}
         />
       )}
 
-      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {ctx && (
+        <MapContextMenu
+          event={ctx}
+          legMode={ctx.kind === "line" ? waypoints[ctx.legIndex + 1]?.mode : undefined}
+          hasRoute={hasRoute}
+          onClose={closeCtx}
+          onSetLegMode={route.setLegMode}
+          onFollowRoadsTo={() => route.addPoint(ctxTarget(ctx), followRoadsMode)}
+          onStraightLineTo={() => route.addPoint(ctxTarget(ctx), "manual")}
+          onAddMidpoint={(li) => route.insertPoint(li, ctx.lngLat)}
+          onRemovePoint={route.removePoint}
+          onExportGpx={exportGpx}
+          onCopied={() => flash("Coordinates copied to clipboard")}
+        />
+      )}
+
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        onHelp={() => {
+          setShortcutsOpen(false);
+          setHelpOpen(true);
+        }}
+      />
+      <HelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        onShortcuts={() => {
+          setHelpOpen(false);
+          setShortcutsOpen(true);
+        }}
+      />
       <input
         ref={fileRef}
         type="file"

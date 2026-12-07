@@ -5,7 +5,7 @@ export type RoutingMode = "foot" | "bike" | "car" | "manual";
 
 export type Units = "km" | "mi";
 
-export type MapStyleId = "roads" | "terrain";
+export type MapStyleId = "roads" | "terrain" | "satellite";
 
 /** A user-placed control point. */
 export interface Waypoint {

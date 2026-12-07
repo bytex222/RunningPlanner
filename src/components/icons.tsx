@@ -107,3 +107,33 @@ export const FolderOpenIcon = make(
 export const DownloadIcon = make("M19 9h-4V3H9v6H5l7 7zM5 18v2h14v-2z", "DownloadIcon");
 export const UpIcon = make("M7 14l5-5 5 5z", "UpIcon");
 export const DownIcon = make("M7 10l5 5 5-5z", "DownIcon");
+
+// Context menu (segment / point actions). Drawn to match the reference glyph shapes.
+function makeWithDot(d: string, cx: number, name: string) {
+  function Icon({ className, ...props }: IconProps) {
+    return (
+      <svg className={className ? `svg-icon ${className}` : "svg-icon"} viewBox="0 0 24 24" focusable="false" aria-hidden="true" {...props}>
+        <path d={d} />
+        <circle cx={cx} cy={12} r={2.5} />
+      </svg>
+    );
+  }
+  Icon.displayName = name;
+  return Icon;
+}
+export const FollowRoadsIcon = makeWithDot(
+  "M13.57 15.43c-1.55.57-3.28-.24-3.84-1.79l-.57-1.55c-.19-.52-.76-.78-1.28-.6l-5.14 1.87-.68-1.87 5.16-1.88c1.55-.57 3.28.24 3.84 1.79l.57 1.55c.19.52.76.78 1.28.6l3.3-1.2.69 1.89z",
+  20.5,
+  "FollowRoadsIcon",
+);
+export const StraightToIcon = makeWithDot("M3 11h9v2H3zM12 8l5 4-5 4z", 20.5, "StraightToIcon");
+export const MidpointIcon = makeWithDot("M3 11h5.5v2H3zM15.5 11H21v2h-5.5z", 12, "MidpointIcon");
+export const CopyIcon = make(
+  "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
+  "CopyIcon",
+);
+// Arrow-key glyphs used in the shortcuts dialog.
+export const KeyLeftIcon = make("M18 22 5 12 18 2z", "KeyLeftIcon");
+export const KeyRightIcon = make("m6 2 13 10L6 22z", "KeyRightIcon");
+export const KeyUpIcon = make("M2 18 12 5l10 13z", "KeyUpIcon");
+export const KeyDownIcon = make("M22 6 12 19 2 6z", "KeyDownIcon");

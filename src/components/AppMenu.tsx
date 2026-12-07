@@ -122,6 +122,7 @@ const MODES: { id: RoutingMode; label: string }[] = [
 const STYLES: { id: MapStyleId; label: string }[] = [
   { id: "roads", label: "Roads" },
   { id: "terrain", label: "Terrain" },
+  { id: "satellite", label: "Satellite" },
 ];
 
 const UNITS: { id: Units; label: string }[] = [

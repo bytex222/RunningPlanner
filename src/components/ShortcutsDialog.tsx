@@ -1,70 +1,115 @@
 "use client";
 
-import { useEffect } from "react";
-import { CloseIcon } from "@/components/icons";
+import { Fragment, type ReactNode } from "react";
+import Modal from "@/components/Modal";
+import { KeyDownIcon, KeyLeftIcon, KeyRightIcon, KeyUpIcon } from "@/components/icons";
 
-const SHORTCUTS: [string, string][] = [
-  ["Click map", "Add a point"],
-  ["Drag point", "Move a point (drop on the red bin to delete)"],
-  ["Drag line", "Insert a point"],
-  ["Ctrl + Del", "Clear route"],
-  ["Z", "Undo"],
-  ["Y", "Redo"],
-  ["V", "Reverse route"],
-  ["R", "Next routing mode"],
-  ["F", "Fit route to screen"],
-  ["E", "Toggle elevation profile"],
-  ["L", "Show your location"],
-  ["A", "Share route"],
-  [".", "Open menu"],
-  ["+ / −", "Zoom in / out"],
+/** Reference .ShortcutKey chip. */
+function K({ children, label }: { children: ReactNode; label?: string }) {
+  return (
+    <kbd
+      aria-label={label}
+      className="inline-block rounded-[3px] border border-[#c6cbd2] bg-[#f9fafb] px-[5px] py-[3px] align-baseline font-mono text-[12px] leading-[11px] font-semibold text-black shadow-[inset_0_-1px_0_0_#c6cbd2] [&_svg]:m-[-2px] [&_svg]:text-[12px]"
+    >
+      {children}
+    </kbd>
+  );
+}
+
+const L = () => <K label="Left arrow"><KeyLeftIcon /></K>;
+const R = () => <K label="Right arrow"><KeyRightIcon /></K>;
+const U = () => <K label="Up arrow"><KeyUpIcon /></K>;
+const D = () => <K label="Down arrow"><KeyDownIcon /></K>;
+const ARROWS = (
+  <>
+    <L /> <R /> <U /> <D />
+  </>
+);
+
+type Row = [string, ReactNode];
+
+const EVERYWHERE: Row[] = [
+  ["Search", <K key="k">/</K>],
+  ["Undo", <K key="k">z</K>],
+  ["Redo", <K key="k">y</K>],
+  ["Reverse Route", <K key="k">v</K>],
+  ["Fit route to screen", <K key="k">f</K>],
+  ["Remove last point", <K key="k">Del</K>],
+  ["Clear route", <Fragment key="k"><K>Ctrl</K> + <K>Del</K></Fragment>],
+  ["Show location on map", <K key="k">l</K>],
+  ["Toggle units (mi/km)", <K key="k">u</K>],
+  ["Toggle distance markers", <K key="k">d</K>],
+  ["Toggle routing mode", <K key="k">r</K>],
+  ["Toggle map style", <K key="k">s</K>],
+  ["Share route", <K key="k">a</K>],
+  ["Export as GPX", <K key="k">g</K>],
+  ["Show menu", <K key="k">.</K>],
+  ["Show help", <K key="k">h</K>],
+  ["Show keyboard shortcuts", <K key="k">?</K>],
 ];
 
-/** Modal styled after the reference's .Modal (white, radius 5px, shadow-24) with ShortcutKey chips. */
-export default function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+const MAP: Row[] = [
+  ["Focus on map", <K key="k">m</K>],
+  ["Add point", <Fragment key="k"><K>Space</K> or <K>Enter</K></Fragment>],
+  ["Add straight line", <Fragment key="k"><K>Ctrl</K> + <K>Space</K> or <K>Enter</K></Fragment>],
+  ["Pan map", <Fragment key="k">{ARROWS}</Fragment>],
+  ["Nudge map", <Fragment key="k"><K>Shift</K> + {ARROWS}</Fragment>],
+  ["Zoom in", <K key="k">+</K>],
+  ["Zoom out", <K key="k">-</K>],
+];
 
-  if (!open) return null;
+const PROFILE: Row[] = [
+  ["Open/focus on profile", <K key="k">e</K>],
+  ["Move cursor", <Fragment key="k"><L /> <R /></Fragment>],
+  ["Jump to start", <K key="k">Home</K>],
+  ["Jump to end", <K key="k">End</K>],
+  ["Hide", <K key="k">Esc</K>],
+];
+
+function Section({ title, rows }: { title: string; rows: Row[] }) {
   return (
-    <div className="fixed inset-0 z-[50] flex items-center justify-center bg-black/50 p-4" onMouseDown={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="shortcuts-title"
-        onMouseDown={(e) => e.stopPropagation()}
-        className="relative flex max-h-full w-[600px] max-w-full flex-col overflow-y-auto rounded-[5px] bg-white p-6 shadow-[0_11px_15px_-7px_rgba(0,0,0,0.2),0_24px_38px_3px_rgba(0,0,0,0.14),0_9px_46px_8px_rgba(0,0,0,0.12)]"
-      >
+    <div className="shadow-1 m-3 rounded-[4px] text-[14px] leading-[21px]">
+      <div className="flex px-4 py-1.5 text-[20px] leading-[30px] font-medium">{title}</div>
+      {rows.map(([label, keys]) => (
+        <div key={label} className="flex items-center justify-between border-t border-[#e6e6e6] px-4 py-1.5">
+          <div>{label}</div>
+          <div className="ml-4 whitespace-nowrap">{keys}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default function ShortcutsDialog({
+  open,
+  onClose,
+  onHelp,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onHelp?: () => void;
+}) {
+  return (
+    <Modal open={open} onClose={onClose} title="Keyboard shortcuts" width={700}>
+      <div className="mx-[-12px] mt-[-10px] mb-3 flex flex-wrap">
+        <div className="mb-[-12px] min-w-0 flex-[0_1_291px]">
+          <Section title="Everywhere" rows={EVERYWHERE} />
+        </div>
+        <div className="min-w-0 flex-[1_1_330px]">
+          <Section title="Map" rows={MAP} />
+          <Section title="Elevation profile" rows={PROFILE} />
+        </div>
+      </div>
+      <p className="m-0 mb-4">
         <button
           type="button"
-          aria-label="Close"
-          onClick={onClose}
-          className="ctrl-btn ctrl-btn--square absolute top-3 right-3 rounded-full"
+          onClick={onHelp}
+          className="cursor-pointer border-0 bg-transparent p-0 text-[#2196f3] [font:inherit] hover:underline"
         >
-          <CloseIcon />
-        </button>
-        <h2 id="shortcuts-title" className="mt-0 mb-4 text-xl font-medium">
-          Keyboard shortcuts
-        </h2>
-        <table className="w-full border-collapse text-sm text-[rgba(0,0,0,0.7)]">
-          <tbody>
-            {SHORTCUTS.map(([k, d]) => (
-              <tr key={k} className="border-t border-[rgba(0,0,0,0.12)] first:border-t-0">
-                <td className="py-1.5 pr-4 whitespace-nowrap">
-                  <kbd className="inline-block rounded-[3px] border border-[hsl(213,11%,84%)] border-b-[hsl(213,11%,80%)] bg-[#f9fafb] px-[5px] py-[3px] align-middle font-mono text-xs leading-[11px] font-semibold shadow-[inset_0_-1px_#c6cbd2]">
-                    {k}
-                  </kbd>
-                </td>
-                <td className="py-1.5">{d}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+          Learn more
+        </button>{" "}
+        about using Running Planner with just a keyboard.
+      </p>
+    </Modal>
   );
 }

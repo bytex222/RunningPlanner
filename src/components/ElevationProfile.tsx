@@ -13,6 +13,10 @@ export interface ElevationProfileProps {
   onRetry: () => void;
   units: Units;
   onHover: (h: { position: LngLat; label: string } | null) => void;
+  /** Esc while the profile has focus. */
+  onClose?: () => void;
+  /** Bump to move keyboard focus into the profile (the "e" shortcut). */
+  focusNonce?: number;
 }
 
 const SVG_H = 270;
@@ -99,7 +103,7 @@ const numStyle: CSSProperties = {
 };
 
 export default function ElevationProfile(p: ElevationProfileProps) {
-  const { samples, loading, error, onRetry, units, onHover } = p;
+  const { samples, loading, error, onRetry, units, onHover, onClose, focusNonce } = p;
   const asideRef = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -114,6 +118,10 @@ export default function ElevationProfile(p: ElevationProfileProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => {
+    if (focusNonce) asideRef.current?.focus();
+  }, [focusNonce]);
 
   const unitM = METRES_PER_UNIT[units];
   const ft = units === "mi";
@@ -190,17 +198,55 @@ export default function ElevationProfile(p: ElevationProfileProps) {
         best = i;
       }
     }
-    if (best !== hoverIdx) {
-      setHoverIdx(best);
-      const s = samples[best];
-      const dist = s.distance / unitM;
-      const elev = s.elevation * eFactor;
-      const grade = gradeAt(samples, best);
-      onHover({
-        position: s.position,
-        label: `${dist.toFixed(1)}${units} ${Math.round(elev)}${eu} ${Math.round(grade) || 0}% grade`,
-      });
+    select(best);
+  };
+
+  const select = (idx: number) => {
+    if (idx === hoverIdx) return;
+    setHoverIdx(idx);
+    const s = samples[idx];
+    const dist = s.distance / unitM;
+    const elev = s.elevation * eFactor;
+    const grade = gradeAt(samples, idx);
+    onHover({
+      position: s.position,
+      label: `${dist.toFixed(1)}${units} ${Math.round(elev)}${eu} ${Math.round(grade) || 0}% grade`,
+    });
+  };
+
+  // Keyboard cursor: ←/→ step (Shift = 10 steps), Home/End jump, Esc hides the profile.
+  const handleKey = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleLeave();
+      onClose?.();
+      return;
     }
+    if (!chart || loading || error) return;
+    const last = samples.length - 1;
+    const cur = activeIdx;
+    const step = e.shiftKey ? 10 : 1;
+    let next: number;
+    switch (e.key) {
+      case "ArrowLeft":
+        next = cur === null ? last : Math.max(0, cur - step);
+        break;
+      case "ArrowRight":
+        next = cur === null ? 0 : Math.min(last, cur + step);
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = last;
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    select(next);
   };
 
   const handleLeave = () => {
@@ -345,6 +391,8 @@ export default function ElevationProfile(p: ElevationProfileProps) {
       }}
       onPointerMove={handleMove}
       onPointerLeave={handleLeave}
+      onKeyDown={handleKey}
+      onBlur={handleLeave}
     >
       {width > 0 && (
         <svg

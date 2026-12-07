@@ -51,7 +51,11 @@ export interface UseRoute {
   setMode: (m: RoutingMode) => void;
   canUndo: boolean;
   canRedo: boolean;
-  addPoint: (p: LngLat) => void;
+  /** Append a point; `mode` overrides the current routing mode for the new leg. */
+  addPoint: (p: LngLat, mode?: RoutingMode) => void;
+  /** Change the routing mode of leg `legIndex` (arriving at waypoint legIndex+1). */
+  setLegMode: (legIndex: number, mode: RoutingMode) => void;
+  removeLast: () => void;
   /** Insert a new waypoint inside leg `legIndex` (between waypoint legIndex and legIndex+1). */
   insertPoint: (legIndex: number, p: LngLat) => void;
   movePoint: (index: number, p: LngLat) => void;
@@ -118,7 +122,7 @@ export function useRoute(): UseRoute {
   const commit = useCallback((next: Waypoint[]) => dispatch({ type: "commit", next }), []);
 
   const addPoint = useCallback(
-    (p: LngLat) => commit([...waypoints, { id: newId(), position: p, mode }]),
+    (p: LngLat, m?: RoutingMode) => commit([...waypoints, { id: newId(), position: p, mode: m ?? mode }]),
     [waypoints, mode, commit],
   );
 
@@ -150,6 +154,21 @@ export function useRoute(): UseRoute {
     },
     [waypoints, commit],
   );
+
+  const setLegMode = useCallback(
+    (legIndex: number, m: RoutingMode) => {
+      const target = waypoints[legIndex + 1];
+      if (!target || target.mode === m) return;
+      const next = waypoints.slice();
+      next[legIndex + 1] = { ...target, mode: m };
+      commit(next);
+    },
+    [waypoints, commit],
+  );
+
+  const removeLast = useCallback(() => {
+    if (waypoints.length) commit(waypoints.slice(0, -1));
+  }, [waypoints, commit]);
 
   const clear = useCallback(() => {
     if (waypoints.length) commit([]);
@@ -183,6 +202,8 @@ export function useRoute(): UseRoute {
     canUndo: hist.past.length > 0,
     canRedo: hist.future.length > 0,
     addPoint,
+    setLegMode,
+    removeLast,
     insertPoint,
     movePoint,
     removePoint,

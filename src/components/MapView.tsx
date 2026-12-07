@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import type {
   GeoJSONSource,
@@ -8,21 +8,44 @@ import type {
   MapMouseEvent,
   MapTouchEvent,
 } from "maplibre-gl";
-import type { LngLat, Waypoint } from "@/types/route";
+import type { LngLat, MapStyleId, Waypoint } from "@/types/route";
 import { distanceMarkers } from "@/lib/geo";
+import { applyBasemapMode, getBasemapStyle, makeWetlandPattern } from "@/lib/terrain";
 
 // Worker is copied to /public by scripts/copy-maplibre-worker.mjs (predev/prebuild).
 if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+
+export type MapContextTarget =
+  | { kind: "line"; legIndex: number }
+  | { kind: "waypoint"; waypointIndex: number }
+  | { kind: "map" };
+
+export type MapContextEvent = MapContextTarget & {
+  lngLat: LngLat;
+  /** viewport (client) coordinates of the click */
+  clientX: number;
+  clientY: number;
+};
+
+/** Highlighted while a context menu is open. */
+export interface MapSelection {
+  legIndex?: number;
+  point: LngLat;
+}
 
 export interface MapViewProps {
   waypoints: Waypoint[];
   line: LngLat[];
   legs: { coordinates: LngLat[] }[];
   units: "km" | "mi";
+  mapStyle: MapStyleId;
   showDistanceMarkers: boolean;
+  selection?: MapSelection | null;
+  onContextMenu?: (e: MapContextEvent) => void;
   hoverPoint: { position: LngLat; label: string } | null;
   onMapReady?: (map: MlMap) => void;
-  onAddPoint: (p: LngLat) => void;
+  /** `straight` = Ctrl/Cmd-click: draw this leg as a straight line. */
+  onAddPoint: (p: LngLat, opts?: { straight?: boolean }) => void;
   onMovePoint: (index: number, p: LngLat) => void;
   onInsertPoint: (legIndex: number, p: LngLat) => void;
   onRemovePoint: (index: number) => void;
@@ -30,7 +53,7 @@ export interface MapViewProps {
   deleteTargetRef?: React.RefObject<HTMLElement | null>;
 }
 
-const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+const LONG_PRESS_MS = 500;
 const DRAG_THRESHOLD = 3;
 
 const SRC_ROUTE = "route";
@@ -38,6 +61,7 @@ const SRC_MARKERS = "km-markers";
 const SRC_WAYPOINTS = "waypoints";
 const SRC_INSERT = "insert-preview";
 const SRC_HOVER = "hover-point";
+const SRC_SELECTION = "selection";
 
 type FC = GeoJSON.FeatureCollection;
 const EMPTY: FC = { type: "FeatureCollection", features: [] };
@@ -174,6 +198,8 @@ export default function MapView(props: MapViewProps) {
   const loadedRef = useRef(false);
   const propsRef = useRef(props);
   const syncRef = useRef<(() => void) | null>(null);
+  // Keyboard focus on the map shows a centre crosshair where Space/Enter adds a point.
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
 
   // Keep latest props available to map handlers registered once.
   useEffect(() => {
@@ -184,8 +210,10 @@ export default function MapView(props: MapViewProps) {
     waypoints,
     line,
     units,
+    mapStyle,
     showDistanceMarkers,
     hoverPoint,
+    selection,
   } = props;
 
   useEffect(() => {
@@ -194,7 +222,7 @@ export default function MapView(props: MapViewProps) {
 
     const map = new maplibregl.Map({
       container,
-      style: STYLE_URL,
+      style: getBasemapStyle(),
       center: [-113.4938, 53.5461],
       zoom: 10,
       attributionControl: false,
@@ -246,12 +274,24 @@ export default function MapView(props: MapViewProps) {
         setData(map, SRC_WAYPOINTS, waypointsFC(p.waypoints.map((w) => w.position)));
       }
       setData(map, SRC_HOVER, p.hoverPoint ? pointFC([p.hoverPoint.position]) : EMPTY);
+      const sel = p.selection;
+      const selLeg = sel?.legIndex != null ? p.legs[sel.legIndex] : undefined;
+      setData(map, SRC_SELECTION, {
+        type: "FeatureCollection",
+        features: sel
+          ? [
+              ...(selLeg && selLeg.coordinates.length > 1
+                ? [{ type: "Feature" as const, properties: {}, geometry: { type: "LineString" as const, coordinates: selLeg.coordinates } }]
+                : []),
+              { type: "Feature" as const, properties: {}, geometry: { type: "Point" as const, coordinates: sel.point } },
+            ]
+          : [],
+      });
+      applyBasemapMode(map, p.mapStyle, p.units);
       updateHoverLabel();
     };
 
     const ensureLayers = () => {
-      // Grey land tone closer to the reference basemap (#ebebeb) than liberty's cream.
-      if (map.getLayer("background")) map.setPaintProperty("background", "background-color", "#ebebeb");
       if (!map.hasImage("km-box")) {
         const img = makeKmBox();
         if (img) {
@@ -266,7 +306,18 @@ export default function MapView(props: MapViewProps) {
       const addSrc = (id: string) => {
         if (!map.getSource(id)) map.addSource(id, { type: "geojson", data: EMPTY });
       };
-      [SRC_ROUTE, SRC_MARKERS, SRC_WAYPOINTS, SRC_INSERT, SRC_HOVER].forEach(addSrc);
+      [SRC_ROUTE, SRC_MARKERS, SRC_WAYPOINTS, SRC_INSERT, SRC_HOVER, SRC_SELECTION].forEach(addSrc);
+
+      if (!map.getLayer("selected-line")) {
+        map.addLayer({
+          id: "selected-line",
+          type: "line",
+          source: SRC_SELECTION,
+          filter: ["==", ["geometry-type"], "LineString"],
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": "#6e6ef8", "line-width": 11, "line-opacity": 0.35 },
+        });
+      }
 
       if (!map.getLayer("route-casing")) {
         map.addLayer({
@@ -349,6 +400,20 @@ export default function MapView(props: MapViewProps) {
           },
         });
       }
+      if (!map.getLayer("selected-point")) {
+        map.addLayer({
+          id: "selected-point",
+          type: "circle",
+          source: SRC_SELECTION,
+          filter: ["==", ["geometry-type"], "Point"],
+          paint: {
+            "circle-radius": 4,
+            "circle-color": "#ffffff",
+            "circle-stroke-color": "#555555",
+            "circle-stroke-width": 1.5,
+          },
+        });
+      }
       if (!map.getLayer("hover-point")) {
         map.addLayer({
           id: "hover-point",
@@ -378,6 +443,13 @@ export default function MapView(props: MapViewProps) {
     // Re-add custom layers if the style is swapped later via setStyle.
     map.on("style.load", () => {
       if (loadedRef.current) onStyleReady();
+    });
+
+    // Images the OpenFreeMap sprite lacks: our generated wetland patterns, otherwise an empty 1px image.
+    map.on("styleimagemissing", (e: { id: string }) => {
+      if (map.hasImage(e.id)) return;
+      const pattern = makeWetlandPattern(e.id);
+      map.addImage(e.id, pattern ?? { width: 1, height: 1, data: new Uint8Array(4) });
     });
 
     // ---- helpers ----
@@ -420,6 +492,29 @@ export default function MapView(props: MapViewProps) {
         }
       });
       return best;
+    };
+
+    const contextTarget = (point: maplibregl.Point): MapContextTarget => {
+      const wp = featuresAt(point, "waypoints");
+      if (wp.length) {
+        const i = Number(wp[0].properties?.index);
+        if (Number.isFinite(i)) return { kind: "waypoint", waypointIndex: i };
+      }
+      if (featuresAt(point, "route-hit").length && propsRef.current.legs.length) {
+        const li = nearestLeg(point.x, point.y);
+        if (li >= 0) return { kind: "line", legIndex: li };
+      }
+      return { kind: "map" };
+    };
+
+    const openContext = (point: maplibregl.Point, clientX: number, clientY: number) => {
+      const ll = map.unproject(point);
+      propsRef.current.onContextMenu?.({
+        ...contextTarget(point),
+        lngLat: [ll.lng, ll.lat],
+        clientX,
+        clientY,
+      });
     };
 
     // ---- drag lifecycle (window-level listeners so moves over overlays still track) ----
@@ -551,11 +646,42 @@ export default function MapView(props: MapViewProps) {
       );
     });
 
+    // Long-press on touch opens the context menu (cancelled by moving or lifting).
+    let pressTimer: number | undefined;
+    let pressStart: maplibregl.Point | null = null;
+    const cancelPress = () => window.clearTimeout(pressTimer);
     map.on("touchstart", (e: MapTouchEvent) => {
+      cancelPress();
       if (e.points.length !== 1) return;
       const t = e.originalEvent.touches[0];
       if (!t) return;
-      tryStartDrag(e.point, t.clientX, t.clientY, true, () => e.preventDefault());
+      const { clientX, clientY } = t;
+      const point = e.point;
+      pressStart = point;
+      pressTimer = window.setTimeout(() => {
+        if (drag?.moved) return;
+        if (drag) {
+          // Abort the pending (unmoved) drag so release does nothing.
+          drag.moved = false;
+          dragEnd();
+        }
+        suppressClick = true;
+        openContext(point, clientX, clientY);
+      }, LONG_PRESS_MS);
+      tryStartDrag(point, clientX, clientY, true, () => e.preventDefault());
+    });
+    map.on("touchmove", (e: MapTouchEvent) => {
+      const t = e.originalEvent.touches[0];
+      if (!t || e.points.length !== 1) return cancelPress();
+      if (!pressStart || Math.hypot(pressStart.x - e.point.x, pressStart.y - e.point.y) > DRAG_THRESHOLD * 3) cancelPress();
+    });
+    map.on("touchend", cancelPress);
+    map.on("movestart", cancelPress);
+
+    map.on("contextmenu", (e: MapMouseEvent) => {
+      e.preventDefault();
+      e.originalEvent.preventDefault();
+      openContext(e.point, e.originalEvent.clientX, e.originalEvent.clientY);
     });
 
     map.on("click", (e: MapMouseEvent) => {
@@ -563,9 +689,16 @@ export default function MapView(props: MapViewProps) {
         suppressClick = false;
         return;
       }
-      if (featuresAt(e.point, "waypoints").length) return;
-      if (featuresAt(e.point, "route-hit").length) return;
-      propsRef.current.onAddPoint([e.lngLat.lng, e.lngLat.lat]);
+      const oe = e.originalEvent;
+      const wp = featuresAt(e.point, "waypoints");
+      if (wp.length) {
+        // Shift-click removes a point.
+        const i = Number(wp[0].properties?.index);
+        if (oe.shiftKey && Number.isFinite(i)) propsRef.current.onRemovePoint(i);
+        return;
+      }
+      if (featuresAt(e.point, "route-hit").length && !oe.ctrlKey && !oe.metaKey) return;
+      propsRef.current.onAddPoint([e.lngLat.lng, e.lngLat.lat], { straight: oe.ctrlKey || oe.metaKey });
     });
 
     map.on("mousemove", (e: MapMouseEvent) => {
@@ -578,11 +711,43 @@ export default function MapView(props: MapViewProps) {
 
     map.on("move", updateHoverLabel);
 
+    // ---- keyboard: arrows pan (Shift = nudge), Space/Enter add a point at the centre ----
+    const cv = canvas();
+    const onFocus = () => setKeyboardFocus(cv.matches(":focus-visible"));
+    const onBlur = () => setKeyboardFocus(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.metaKey) return;
+      const step = e.shiftKey ? 10 : 100;
+      const pan: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
+      };
+      if (pan[e.key] && !e.ctrlKey) {
+        map.panBy(pan[e.key], { duration: e.shiftKey ? 0 : 150 });
+      } else if (e.key === " " || e.key === "Enter") {
+        const c = map.getCenter();
+        propsRef.current.onAddPoint([c.lng, c.lat], { straight: e.ctrlKey });
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+      setKeyboardFocus(true);
+    };
+    cv.addEventListener("focus", onFocus);
+    cv.addEventListener("blur", onBlur);
+    cv.addEventListener("keydown", onKeyDown);
+    cv.setAttribute("aria-label", "Map. Arrow keys pan, Space adds a point at the crosshair.");
+
     // Expose sync for prop-change effects.
     syncRef.current = syncAll;
 
     return () => {
       disposed = true;
+      cancelPress();
+      cv.removeEventListener("focus", onFocus);
+      cv.removeEventListener("blur", onBlur);
+      cv.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mousemove", onWinMouseMove);
       window.removeEventListener("mouseup", onWinMouseUp);
       window.removeEventListener("touchmove", onWinTouchMove);
@@ -599,12 +764,21 @@ export default function MapView(props: MapViewProps) {
   useEffect(() => {
     if (!mapRef.current || !loadedRef.current) return;
     syncRef.current?.();
-  }, [waypoints, line, units, showDistanceMarkers, hoverPoint]);
+  }, [waypoints, line, units, mapStyle, showDistanceMarkers, hoverPoint, selection]);
 
   return (
     <main aria-label="map" className="absolute inset-0">
       {/* inline style: maplibre-gl.css (unlayered) sets .maplibregl-map{position:relative}, which beats Tailwind utilities */}
       <div ref={containerRef} style={{ position: "absolute", inset: 0 }} />
+      {keyboardFocus && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          className="pointer-events-none absolute top-1/2 left-1/2 z-[1] h-6 w-6 -translate-x-1/2 -translate-y-1/2"
+        >
+          <path d="M11 2h2v7h-2zM11 15h2v7h-2zM2 11h7v2H2zM15 11h7v2h-7z" fill="#000" stroke="#fff" strokeWidth={0.75} paintOrder="stroke" />
+        </svg>
+      )}
       <div
         ref={labelRef}
         className="ctrl-tooltip absolute z-10 pointer-events-none"
