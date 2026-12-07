@@ -41,3 +41,6 @@ yarn-error.log*
 next-env.d.ts
 .playwright-mcp/
 public/maplibre/
+
+# local-only research and design references (not published)
+/docs/
