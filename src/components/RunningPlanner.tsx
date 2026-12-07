@@ -52,8 +52,11 @@ import DeleteTarget from "@/components/DeleteTarget";
 import ShortcutsDialog from "@/components/ShortcutsDialog";
 import PrintDialog from "@/components/PrintDialog";
 import { cn } from "@/lib/utils";
+import { loadPrefs, savePrefs } from "@/lib/prefs";
 
-const COMPACT_QUERY = "(max-width: 749.98px)";
+// Narrow screens, and short ones (phones in landscape, where notch insets also eat
+// into the width), get the compact layout: secondary actions move into the drawer.
+const COMPACT_QUERY = "(max-width: 849.98px), (max-height: 499.98px)";
 function useCompact() {
   return useSyncExternalStore(
     (cb) => {
@@ -109,6 +112,28 @@ export default function RunningPlanner() {
   const fileRef = useRef<HTMLInputElement>(null);
   const userMarker = useRef<maplibregl.Marker | null>(null);
   const hydrated = useRef(false);
+
+  // ---------- settings <-> cookie ----------
+  // Restored after mount (the page is statically prerendered, so reading the cookie
+  // during render would mismatch hydration); saved on every change after that.
+  // `prefsLoaded` is state, not a ref, so the first save happens only once the restored
+  // values have rendered — never with the defaults.
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const { setMode } = route;
+  useEffect(() => {
+    const p = loadPrefs();
+    /* eslint-disable react-hooks/set-state-in-effect -- one-time restore from cookie */
+    if (p.units) setUnits(p.units);
+    if (p.showMarkers !== undefined) setShowMarkers(p.showMarkers);
+    if (p.mapStyle) setMapStyle(p.mapStyle);
+    if (p.elevationOpen !== undefined) setElevationOpen(p.elevationOpen);
+    setPrefsLoaded(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
+    if (p.mode) setMode(p.mode);
+  }, [setMode]);
+  useEffect(() => {
+    if (prefsLoaded) savePrefs({ units, showMarkers, mapStyle, mode: route.mode, elevationOpen });
+  }, [prefsLoaded, units, showMarkers, mapStyle, route.mode, elevationOpen]);
 
   const { waypoints, line, legs, distance, routing } = route;
   const hasRoute = waypoints.length > 0;
@@ -440,6 +465,8 @@ export default function RunningPlanner() {
   }, [route, waypoints.length, cycleMode, fit, locate, toggleTracking, addPointHere, share, exportGpx, openPrint, map, setMenuOpen, focusSearch, openElevation]);
 
 
+  const mapTipSide = compact ? "right" : "top";
+  const routeTipSide = compact ? "right" : "bottom";
   const mapLegs = useMemo(() => legs.map((l) => ({ coordinates: l.coordinates })), [legs]);
 
   const menu = (
@@ -520,22 +547,20 @@ export default function RunningPlanner() {
           deleteTargetRef={deleteRef}
         />
 
-        {/* Top-left: route actions */}
-        <nav aria-label="route action" className="control-group top-2 left-[max(8px,env(safe-area-inset-left))] z-[1]">
-          <ButtonGroup>
-            {!compact && (
-              <ControlButton label="Clear route (Ctrl+Del)" disabled={!hasRoute} onClick={route.clear}>
-                <CloseIcon />
-              </ControlButton>
-            )}
-            <ControlButton label="Undo (Z)" disabled={!route.canUndo} onClick={route.undo}>
+        {/* Top-left: route actions (stacked on compact screens; reverse / out-and-back move to the drawer) */}
+        <nav aria-label="route action" className="control-group top-2 left-[max(8px,env(safe-area-inset-left))] z-[1] items-start">
+          <ButtonGroup orientation={compact ? "vertical" : "horizontal"}>
+            <ControlButton label="Clear route (Ctrl+Del)" tooltipSide={routeTipSide} disabled={!hasRoute} onClick={route.clear}>
+              <CloseIcon />
+            </ControlButton>
+            <ControlButton label="Undo (Z)" tooltipSide={routeTipSide} disabled={!route.canUndo} onClick={route.undo}>
               <UndoIcon />
+            </ControlButton>
+            <ControlButton label="Redo (Y)" tooltipSide={routeTipSide} disabled={!route.canRedo} onClick={route.redo}>
+              <RedoIcon />
             </ControlButton>
             {!compact && (
               <>
-                <ControlButton label="Redo (Y)" disabled={!route.canRedo} onClick={route.redo}>
-                  <RedoIcon />
-                </ControlButton>
                 <ControlButton label="Reverse route (V)" disabled={waypoints.length < 2} onClick={route.reverse}>
                   <ReverseIcon />
                 </ControlButton>
@@ -582,12 +607,12 @@ export default function RunningPlanner() {
         </nav>
         {compact && menu}
 
-        {/* Bottom-left: map controls */}
+        {/* Bottom-left: map controls (stacked on compact screens so they clear the distance badge) */}
         <div className="control-group bottom-0 left-[max(8px,env(safe-area-inset-left))] z-[1] mb-5 items-start">
-          <ButtonGroup as="nav" aria-label="map control">
+          <ButtonGroup as="nav" aria-label="map control" orientation={compact ? "vertical" : "horizontal"}>
             <ControlButton
               label="Show your location on the map (L)"
-              tooltipSide="top"
+              tooltipSide={mapTipSide}
               onClick={locate}
               className={cn(geoState === "active" && "is-geo-active", geoState === "error" && "is-geo-error")}
             >
@@ -595,25 +620,25 @@ export default function RunningPlanner() {
             </ControlButton>
             <ControlButton
               label={tracker.tracking ? "Stop tracking (T)" : "Track your position as a route (T)"}
-              tooltipSide="top"
+              tooltipSide={mapTipSide}
               active={tracker.tracking}
               onClick={toggleTracking}
               className={cn(tracker.tracking && "is-geo-active")}
             >
               <TrackIcon />
             </ControlButton>
-            <ControlButton label="Add point at your location (W)" tooltipSide="top" onClick={addPointHere}>
+            <ControlButton label="Add point at your location (W)" tooltipSide={mapTipSide} onClick={addPointHere}>
               <AddLocationIcon />
             </ControlButton>
             <ControlButton
               label="Toggle elevation profile (E)"
-              tooltipSide="top"
+              tooltipSide={mapTipSide}
               active={elevationOpen}
               onClick={() => setElevationOpen((o) => !o)}
             >
               <TerrainIcon />
             </ControlButton>
-            <ControlButton label="Fit route to viewport (F)" tooltipSide="top" disabled={!hasRoute} onClick={() => fit()}>
+            <ControlButton label="Fit route to viewport (F)" tooltipSide={mapTipSide} disabled={!hasRoute} onClick={() => fit()}>
               <FitIcon />
             </ControlButton>
           </ButtonGroup>
