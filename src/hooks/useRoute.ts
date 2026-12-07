@@ -60,14 +60,20 @@ export interface UseRoute {
   reverse: () => void;
   undo: () => void;
   redo: () => void;
+  /** Replace the whole route (e.g. from a shared link or opened file). */
+  load: (points: { position: LngLat; mode: RoutingMode }[]) => void;
 }
 
 export function useRoute(): UseRoute {
   const [hist, dispatch] = useReducer(reducer, { past: [], present: [], future: [] });
   const [mode, setMode] = useState<RoutingMode>("foot");
-  const cache = useRef(new Map<string, RouteLeg>());
+  // Routed legs keyed by mode + endpoints; immutable Map so undo/redo reuse results without refetching.
+  const [cache, setCache] = useState<ReadonlyMap<string, RouteLeg>>(() => new Map());
+  const cacheRef = useRef(cache);
   const inflight = useRef(new Set<string>());
-  const [cacheVersion, bump] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    cacheRef.current = cache;
+  }, [cache]);
 
   const waypoints = hist.present;
 
@@ -77,30 +83,24 @@ export function useRoute(): UseRoute {
       const a = waypoints[i - 1];
       const b = waypoints[i];
       const key = legKey(a, b);
-      if (cache.current.has(key) || inflight.current.has(key)) continue;
+      if (cacheRef.current.has(key) || inflight.current.has(key)) continue;
       inflight.current.add(key);
       routeLeg(a.position, b.position, b.mode)
+        .catch(() => straightLeg(a.position, b.position))
         .then((leg) => {
-          cache.current.set(key, leg);
-        })
-        .catch(() => {
-          cache.current.set(key, straightLeg(a.position, b.position));
-        })
-        .finally(() => {
           inflight.current.delete(key);
-          bump();
+          setCache((prev) => new Map(prev).set(key, leg));
         });
     }
   }, [waypoints]);
 
   const { legs, routing } = useMemo(() => {
-    void cacheVersion;
     const out: RouteLeg[] = [];
     let pending = false;
     for (let i = 1; i < waypoints.length; i++) {
       const a = waypoints[i - 1];
       const b = waypoints[i];
-      const hit = cache.current.get(legKey(a, b));
+      const hit = cache.get(legKey(a, b));
       if (hit) out.push(hit);
       else {
         pending = true;
@@ -108,7 +108,7 @@ export function useRoute(): UseRoute {
       }
     }
     return { legs: out, routing: pending };
-  }, [waypoints, cacheVersion]);
+  }, [waypoints, cache]);
 
   const line = useMemo(() => {
     if (waypoints.length === 1) return [waypoints[0].position];
@@ -166,6 +166,11 @@ export function useRoute(): UseRoute {
 
   const undo = useCallback(() => dispatch({ type: "undo" }), []);
   const redo = useCallback(() => dispatch({ type: "redo" }), []);
+  const load = useCallback(
+    (points: { position: LngLat; mode: RoutingMode }[]) =>
+      commit(points.map((p) => ({ id: newId(), position: p.position, mode: p.mode }))),
+    [commit],
+  );
 
   return {
     waypoints,
@@ -185,5 +190,6 @@ export function useRoute(): UseRoute {
     reverse,
     undo,
     redo,
+    load,
   };
 }

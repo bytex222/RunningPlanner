@@ -1,0 +1,604 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import * as maplibregl from "maplibre-gl";
+import type {
+  GeoJSONSource,
+  Map as MlMap,
+  MapMouseEvent,
+  MapTouchEvent,
+} from "maplibre-gl";
+import type { LngLat, Waypoint } from "@/types/route";
+import { distanceMarkers } from "@/lib/geo";
+
+export interface MapViewProps {
+  waypoints: Waypoint[];
+  line: LngLat[];
+  legs: { coordinates: LngLat[] }[];
+  units: "km" | "mi";
+  showDistanceMarkers: boolean;
+  hoverPoint: { position: LngLat; label: string } | null;
+  onMapReady?: (map: MlMap) => void;
+  onAddPoint: (p: LngLat) => void;
+  onMovePoint: (index: number, p: LngLat) => void;
+  onInsertPoint: (legIndex: number, p: LngLat) => void;
+  onRemovePoint: (index: number) => void;
+  onDragStateChange?: (s: { dragging: boolean; overDelete: boolean }) => void;
+  deleteTargetRef?: React.RefObject<HTMLElement | null>;
+}
+
+const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+const DRAG_THRESHOLD = 3;
+
+const SRC_ROUTE = "route";
+const SRC_MARKERS = "km-markers";
+const SRC_WAYPOINTS = "waypoints";
+const SRC_INSERT = "insert-preview";
+const SRC_HOVER = "hover-point";
+
+type FC = GeoJSON.FeatureCollection;
+const EMPTY: FC = { type: "FeatureCollection", features: [] };
+
+function pointFC(positions: LngLat[]): FC {
+  return {
+    type: "FeatureCollection",
+    features: positions.map((p) => ({
+      type: "Feature",
+      properties: {},
+      geometry: { type: "Point", coordinates: p },
+    })),
+  };
+}
+
+function lineFC(line: LngLat[]): FC {
+  if (line.length < 2) return EMPTY;
+  return {
+    type: "FeatureCollection",
+    features: [
+      { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: line } },
+    ],
+  };
+}
+
+function markersFC(line: LngLat[], units: "km" | "mi"): FC {
+  return {
+    type: "FeatureCollection",
+    features: distanceMarkers(line, units).map((m) => ({
+      type: "Feature",
+      properties: { label: m.label },
+      geometry: { type: "Point", coordinates: m.position },
+    })),
+  };
+}
+
+function waypointsFC(positions: LngLat[]): FC {
+  const n = positions.length;
+  return {
+    type: "FeatureCollection",
+    features: positions.map((p, i) => {
+      const kind = i === 0 ? "start" : i === n - 1 ? "end" : "mid";
+      return {
+        type: "Feature",
+        properties: { kind, index: i, sort: kind === "end" ? 2 : kind === "mid" ? 1 : 0 },
+        geometry: { type: "Point", coordinates: p },
+      };
+    }),
+  };
+}
+
+function setData(map: MlMap, id: string, data: FC) {
+  (map.getSource(id) as GeoJSONSource | undefined)?.setData(data);
+}
+
+function distToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  return Math.hypot(px - cx, py - cy);
+}
+
+function makeKmBox(): ImageData | null {
+  const w = 18;
+  const h = 14;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const r = 2;
+  const x = 0.5;
+  const y = 0.5;
+  const rw = w - 1;
+  const rh = h - 1;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + rw - r, y);
+  ctx.arcTo(x + rw, y, x + rw, y + r, r);
+  ctx.lineTo(x + rw, y + rh - r);
+  ctx.arcTo(x + rw, y + rh, x + rw - r, y + rh, r);
+  ctx.lineTo(x + r, y + rh);
+  ctx.arcTo(x, y + rh, x, y + rh - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+  ctx.fillStyle = "#ffffff";
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "#6e6ef8";
+  ctx.stroke();
+  return ctx.getImageData(0, 0, w, h);
+}
+
+type DragState =
+  | {
+      kind: "waypoint";
+      index: number;
+      startX: number;
+      startY: number;
+      moved: boolean;
+      overDelete: boolean;
+      lngLat: LngLat;
+    }
+  | {
+      kind: "insert";
+      legIndex: number;
+      startX: number;
+      startY: number;
+      moved: boolean;
+      lngLat: LngLat;
+    };
+
+export default function MapView(props: MapViewProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const labelRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<MlMap | null>(null);
+  const loadedRef = useRef(false);
+  const propsRef = useRef(props);
+  const syncRef = useRef<(() => void) | null>(null);
+
+  // Keep latest props available to map handlers registered once.
+  useEffect(() => {
+    propsRef.current = props;
+  });
+
+  const {
+    waypoints,
+    line,
+    units,
+    showDistanceMarkers,
+    hoverPoint,
+  } = props;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const map = new maplibregl.Map({
+      container,
+      style: STYLE_URL,
+      center: [-113.4938, 53.5461],
+      zoom: 10,
+      attributionControl: false,
+      dragRotate: false,
+      pitchWithRotate: false,
+      touchPitch: false,
+      keyboard: false,
+      doubleClickZoom: false,
+    });
+    map.touchZoomRotate.disableRotation();
+    mapRef.current = map;
+    loadedRef.current = false;
+
+    let drag: DragState | null = null;
+    let suppressClick = false;
+    let disposed = false;
+
+    const canvas = () => map.getCanvas();
+
+    const updateHoverLabel = () => {
+      const el = labelRef.current;
+      if (!el) return;
+      const hp = propsRef.current.hoverPoint;
+      if (!hp) {
+        el.style.display = "none";
+        return;
+      }
+      const pt = map.project(hp.position);
+      el.textContent = hp.label;
+      el.style.display = "block";
+      el.style.left = `${pt.x}px`;
+      el.style.top = `${pt.y - 10}px`;
+      el.style.transform = "translate(-50%, -100%)";
+    };
+
+    const syncAll = () => {
+      if (!loadedRef.current) return;
+      const p = propsRef.current;
+      setData(map, SRC_ROUTE, lineFC(p.line));
+      setData(map, SRC_MARKERS, markersFC(p.line, p.units));
+      if (map.getLayer("km-markers")) {
+        map.setLayoutProperty(
+          "km-markers",
+          "visibility",
+          p.showDistanceMarkers ? "visible" : "none",
+        );
+      }
+      if (!drag || drag.kind !== "waypoint") {
+        setData(map, SRC_WAYPOINTS, waypointsFC(p.waypoints.map((w) => w.position)));
+      }
+      setData(map, SRC_HOVER, p.hoverPoint ? pointFC([p.hoverPoint.position]) : EMPTY);
+      updateHoverLabel();
+    };
+
+    const ensureLayers = () => {
+      if (!map.hasImage("km-box")) {
+        const img = makeKmBox();
+        if (img) {
+          map.addImage("km-box", img, {
+            pixelRatio: 1,
+            stretchX: [[3, 15]],
+            stretchY: [[3, 11]],
+            content: [3, 3, 15, 11],
+          });
+        }
+      }
+      const addSrc = (id: string) => {
+        if (!map.getSource(id)) map.addSource(id, { type: "geojson", data: EMPTY });
+      };
+      [SRC_ROUTE, SRC_MARKERS, SRC_WAYPOINTS, SRC_INSERT, SRC_HOVER].forEach(addSrc);
+
+      if (!map.getLayer("route-casing")) {
+        map.addLayer({
+          id: "route-casing",
+          type: "line",
+          source: SRC_ROUTE,
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": "#ffffff", "line-width": 5, "line-opacity": 0.6 },
+        });
+      }
+      if (!map.getLayer("route-line")) {
+        map.addLayer({
+          id: "route-line",
+          type: "line",
+          source: SRC_ROUTE,
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": "#6e6ef8", "line-width": 3 },
+        });
+      }
+      if (!map.getLayer("route-hit")) {
+        map.addLayer({
+          id: "route-hit",
+          type: "line",
+          source: SRC_ROUTE,
+          layout: { "line-join": "round", "line-cap": "round" },
+          paint: { "line-color": "rgba(0,0,0,0)", "line-width": 14 },
+        });
+      }
+      if (!map.getLayer("km-markers")) {
+        map.addLayer({
+          id: "km-markers",
+          type: "symbol",
+          source: SRC_MARKERS,
+          layout: {
+            visibility: propsRef.current.showDistanceMarkers ? "visible" : "none",
+            "text-field": ["get", "label"],
+            "text-font": ["Noto Sans Bold"],
+            "text-size": 10,
+            "text-allow-overlap": true,
+            "icon-allow-overlap": true,
+            "icon-image": "km-box",
+            "icon-text-fit": "both",
+            "icon-text-fit-padding": [1, 3, 1, 3],
+          },
+          paint: { "text-color": "#6e6ef8" },
+        });
+      }
+      if (!map.getLayer("waypoints")) {
+        map.addLayer({
+          id: "waypoints",
+          type: "circle",
+          source: SRC_WAYPOINTS,
+          layout: { "circle-sort-key": ["get", "sort"] },
+          paint: {
+            "circle-radius": ["match", ["get", "kind"], "mid", 4, 5],
+            "circle-color": [
+              "match",
+              ["get", "kind"],
+              "start",
+              "#2ca02c",
+              "end",
+              "#d62728",
+              "#ffffff",
+            ],
+            "circle-stroke-color": ["match", ["get", "kind"], "mid", "#555555", "#ffffff"],
+            "circle-stroke-width": 1.5,
+          },
+        });
+      }
+      if (!map.getLayer("insert-preview")) {
+        map.addLayer({
+          id: "insert-preview",
+          type: "circle",
+          source: SRC_INSERT,
+          paint: {
+            "circle-radius": 4,
+            "circle-color": "#ffffff",
+            "circle-stroke-color": "#555555",
+            "circle-stroke-width": 1.5,
+          },
+        });
+      }
+      if (!map.getLayer("hover-point")) {
+        map.addLayer({
+          id: "hover-point",
+          type: "circle",
+          source: SRC_HOVER,
+          paint: {
+            "circle-radius": 5,
+            "circle-color": "#ffa500",
+            "circle-stroke-color": "#333333",
+            "circle-stroke-width": 1.5,
+          },
+        });
+      }
+    };
+
+    const onStyleReady = () => {
+      if (disposed) return;
+      ensureLayers();
+      loadedRef.current = true;
+      syncAll();
+    };
+
+    map.on("load", () => {
+      onStyleReady();
+      propsRef.current.onMapReady?.(map);
+    });
+    // Re-add custom layers if the style is swapped later via setStyle.
+    map.on("style.load", () => {
+      if (loadedRef.current) onStyleReady();
+    });
+
+    // ---- helpers ----
+    const hasLayer = (id: string) => !!map.getLayer(id);
+    const featuresAt = (point: maplibregl.PointLike, layer: string) =>
+      hasLayer(layer) ? map.queryRenderedFeatures(point, { layers: [layer] }) : [];
+
+    const clientToLngLat = (clientX: number, clientY: number): LngLat => {
+      const rect = canvas().getBoundingClientRect();
+      const ll = map.unproject([clientX - rect.left, clientY - rect.top]);
+      return [ll.lng, ll.lat];
+    };
+
+    const isOverDelete = (clientX: number, clientY: number) => {
+      const el = propsRef.current.deleteTargetRef?.current;
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+    };
+
+    const nearestLeg = (x: number, y: number): number => {
+      const legs = propsRef.current.legs;
+      let best = -1;
+      let bestD = Infinity;
+      legs.forEach((leg, li) => {
+        const pts = leg.coordinates.map((c) => map.project(c));
+        for (let i = 1; i < pts.length; i++) {
+          const d = distToSegment(x, y, pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y);
+          if (d < bestD) {
+            bestD = d;
+            best = li;
+          }
+        }
+        if (pts.length === 1) {
+          const d = Math.hypot(x - pts[0].x, y - pts[0].y);
+          if (d < bestD) {
+            bestD = d;
+            best = li;
+          }
+        }
+      });
+      return best;
+    };
+
+    // ---- drag lifecycle (window-level listeners so moves over overlays still track) ----
+    const dragMove = (clientX: number, clientY: number) => {
+      if (!drag) return;
+      if (
+        !drag.moved &&
+        Math.hypot(clientX - drag.startX, clientY - drag.startY) >= DRAG_THRESHOLD
+      ) {
+        drag.moved = true;
+      }
+      if (!drag.moved) return;
+      const ll = clientToLngLat(clientX, clientY);
+      drag.lngLat = ll;
+      if (drag.kind === "waypoint") {
+        const positions = propsRef.current.waypoints.map((w) => w.position);
+        positions[drag.index] = ll;
+        setData(map, SRC_WAYPOINTS, waypointsFC(positions));
+        const over = isOverDelete(clientX, clientY);
+        if (over !== drag.overDelete) {
+          drag.overDelete = over;
+          propsRef.current.onDragStateChange?.({ dragging: true, overDelete: over });
+        }
+      } else {
+        setData(map, SRC_INSERT, pointFC([ll]));
+      }
+    };
+
+    const dragEnd = () => {
+      const d = drag;
+      if (!d) return;
+      drag = null;
+      window.removeEventListener("mousemove", onWinMouseMove);
+      window.removeEventListener("mouseup", onWinMouseUp);
+      window.removeEventListener("touchmove", onWinTouchMove);
+      window.removeEventListener("touchend", onWinTouchEnd);
+      window.removeEventListener("touchcancel", onWinTouchEnd);
+      const p = propsRef.current;
+      if (d.kind === "waypoint") {
+        if (d.moved) {
+          if (d.overDelete) p.onRemovePoint(d.index);
+          else p.onMovePoint(d.index, d.lngLat);
+        }
+        // Restore from props (parent update will overwrite again if changed).
+        setData(map, SRC_WAYPOINTS, waypointsFC(p.waypoints.map((w) => w.position)));
+        p.onDragStateChange?.({ dragging: false, overDelete: false });
+      } else {
+        setData(map, SRC_INSERT, EMPTY);
+        if (d.moved && d.legIndex >= 0) p.onInsertPoint(d.legIndex, d.lngLat);
+      }
+      if (d.moved) {
+        suppressClick = true;
+        // In case no click follows (e.g. released off-canvas), clear soon after.
+        window.setTimeout(() => {
+          suppressClick = false;
+        }, 0);
+      }
+      map.dragPan.enable();
+      canvas().style.cursor = "";
+    };
+
+    function onWinMouseMove(e: MouseEvent) {
+      dragMove(e.clientX, e.clientY);
+    }
+    function onWinMouseUp() {
+      dragEnd();
+    }
+    function onWinTouchMove(e: TouchEvent) {
+      if (e.touches.length !== 1) return;
+      dragMove(e.touches[0].clientX, e.touches[0].clientY);
+    }
+    function onWinTouchEnd() {
+      dragEnd();
+    }
+
+    const tryStartDrag = (
+      point: maplibregl.Point,
+      clientX: number,
+      clientY: number,
+      touch: boolean,
+      prevent: () => void,
+    ): boolean => {
+      if (drag) return false;
+      const wp = featuresAt(point, "waypoints");
+      if (wp.length) {
+        const index = Number(wp[0].properties?.index);
+        if (!Number.isFinite(index)) return false;
+        prevent();
+        const pos = propsRef.current.waypoints[index]?.position ?? clientToLngLat(clientX, clientY);
+        drag = {
+          kind: "waypoint",
+          index,
+          startX: clientX,
+          startY: clientY,
+          moved: false,
+          overDelete: false,
+          lngLat: pos,
+        };
+        propsRef.current.onDragStateChange?.({ dragging: true, overDelete: false });
+      } else if (featuresAt(point, "route-hit").length && propsRef.current.legs.length) {
+        prevent();
+        drag = {
+          kind: "insert",
+          legIndex: nearestLeg(point.x, point.y),
+          startX: clientX,
+          startY: clientY,
+          moved: false,
+          lngLat: clientToLngLat(clientX, clientY),
+        };
+      } else {
+        return false;
+      }
+      map.dragPan.disable();
+      if (touch) {
+        window.addEventListener("touchmove", onWinTouchMove, { passive: true });
+        window.addEventListener("touchend", onWinTouchEnd);
+        window.addEventListener("touchcancel", onWinTouchEnd);
+      } else {
+        window.addEventListener("mousemove", onWinMouseMove);
+        window.addEventListener("mouseup", onWinMouseUp);
+      }
+      return true;
+    };
+
+    map.on("mousedown", (e: MapMouseEvent) => {
+      if (e.originalEvent.button !== 0) return;
+      tryStartDrag(e.point, e.originalEvent.clientX, e.originalEvent.clientY, false, () =>
+        e.preventDefault(),
+      );
+    });
+
+    map.on("touchstart", (e: MapTouchEvent) => {
+      if (e.points.length !== 1) return;
+      const t = e.originalEvent.touches[0];
+      if (!t) return;
+      tryStartDrag(e.point, t.clientX, t.clientY, true, () => e.preventDefault());
+    });
+
+    map.on("click", (e: MapMouseEvent) => {
+      if (suppressClick) {
+        suppressClick = false;
+        return;
+      }
+      if (featuresAt(e.point, "waypoints").length) return;
+      if (featuresAt(e.point, "route-hit").length) return;
+      propsRef.current.onAddPoint([e.lngLat.lng, e.lngLat.lat]);
+    });
+
+    map.on("mousemove", (e: MapMouseEvent) => {
+      if (drag) return;
+      const c = canvas();
+      if (featuresAt(e.point, "waypoints").length) c.style.cursor = "move";
+      else if (featuresAt(e.point, "route-hit").length) c.style.cursor = "pointer";
+      else c.style.cursor = "";
+    });
+
+    map.on("move", updateHoverLabel);
+
+    // Expose sync for prop-change effects.
+    syncRef.current = syncAll;
+
+    return () => {
+      disposed = true;
+      window.removeEventListener("mousemove", onWinMouseMove);
+      window.removeEventListener("mouseup", onWinMouseUp);
+      window.removeEventListener("touchmove", onWinTouchMove);
+      window.removeEventListener("touchend", onWinTouchEnd);
+      window.removeEventListener("touchcancel", onWinTouchEnd);
+      loadedRef.current = false;
+      mapRef.current = null;
+      syncRef.current = null;
+      map.remove();
+    };
+  }, []);
+
+  // Push prop changes into map sources (no-op until the map has loaded; load applies them).
+  useEffect(() => {
+    if (!mapRef.current || !loadedRef.current) return;
+    syncRef.current?.();
+  }, [waypoints, line, units, showDistanceMarkers, hoverPoint]);
+
+  return (
+    <main aria-label="map" className="absolute inset-0">
+      <div ref={containerRef} className="absolute inset-0" />
+      <div
+        ref={labelRef}
+        className="ctrl-tooltip absolute z-10 pointer-events-none"
+        style={{ display: "none" }}
+      />
+    </main>
+  );
+}
