@@ -111,10 +111,6 @@ function Subheader({ children }: { children: ReactNode }) {
   );
 }
 
-function Divider() {
-  return <li role="separator" className="m-0 h-px shrink-0 border-0 bg-[rgba(0,0,0,.12)]" />;
-}
-
 function Li({ children }: { children: ReactNode }) {
   return (
     <li role="none" className="m-0 p-0">
@@ -125,7 +121,7 @@ function Li({ children }: { children: ReactNode }) {
 
 const MODES: { id: RoutingMode; label: string }[] = [
   { id: "foot", label: "Foot" },
-  { id: "bike", label: "Road bike" },
+  { id: "bike", label: "Bike" },
   { id: "car", label: "Car" },
   { id: "manual", label: "Manual" },
 ];
@@ -211,14 +207,6 @@ export default function AppMenu(p: AppMenuProps) {
         <Item label="Clear route" icon={CloseIcon} disabled={!p.hasRoute} onSelect={run(p.onClear)} />
       </Li>
 
-      <Subheader>Account</Subheader>
-      <Li>
-        <Item label="Save route" icon={SaveIcon} disabled={!p.hasRoute} onSelect={run(p.onSave)} />
-      </Li>
-      <Li>
-        <Item label="Open route / GPX…" icon={FolderOpenIcon} onSelect={run(p.onOpen)} />
-      </Li>
-
       <Subheader>Routing</Subheader>
       {MODES.map((m) => (
         <Li key={m.id}>
@@ -245,29 +233,7 @@ export default function AppMenu(p: AppMenuProps) {
         </Li>
       ))}
 
-      <Subheader>Units</Subheader>
-      {UNITS.map((u) => (
-        <Li key={u.id}>
-          <Item
-            label={u.label}
-            role="menuitemradio"
-            checked={p.units === u.id}
-            icon={p.units === u.id ? CheckIcon : null}
-            onSelect={run(() => p.onUnits(u.id))}
-          />
-        </Li>
-      ))}
-      <Li>
-        <Item
-          label={`Show ${unitLabel} markers`}
-          role="menuitemcheckbox"
-          checked={p.showDistanceMarkers}
-          icon={p.showDistanceMarkers ? CheckIcon : null}
-          onSelect={run(p.onToggleDistanceMarkers)}
-        />
-      </Li>
-
-      <Divider />
+      <Subheader>View</Subheader>
       <Li>
         <Item label="Fit route to screen" icon={FitIcon} disabled={!p.hasRoute} onSelect={run(p.onFit)} />
       </Li>
@@ -294,28 +260,56 @@ export default function AppMenu(p: AppMenuProps) {
         <Item label="Add point at my location" icon={AddLocationIcon} onSelect={run(p.onAddPointHere)} />
       </Li>
 
-      <Divider />
+      <Subheader>File</Subheader>
       <Li>
-        <Item label="Share…" icon={LinkIcon} onSelect={run(p.onShare)} />
+        <Item label="Share" icon={LinkIcon} onSelect={run(p.onShare)} />
+      </Li>
+      <Li>
+        <Item label="Save as Route" icon={SaveIcon} disabled={!p.hasRoute} onSelect={run(p.onSave)} />
       </Li>
       <Li>
         <Item
-          label="Export as GPX"
+          label="Save as GPX"
           icon={DownloadIcon}
           disabled={!p.hasRoute}
           onSelect={run(p.onExportGpx)}
         />
       </Li>
       <Li>
+        <Item label="Open Route / GPX" icon={FolderOpenIcon} onSelect={run(p.onOpen)} />
+      </Li>
+      <Li>
         <Item
-          label="Print / save image…"
+          label="Print / Save Image"
           icon={PrintIcon}
           disabled={!p.canPrint}
           onSelect={run(p.onPrint)}
         />
       </Li>
 
-      <Divider />
+      <Subheader>Units</Subheader>
+      {UNITS.map((u) => (
+        <Li key={u.id}>
+          <Item
+            label={u.label}
+            role="menuitemradio"
+            checked={p.units === u.id}
+            icon={p.units === u.id ? CheckIcon : null}
+            onSelect={run(() => p.onUnits(u.id))}
+          />
+        </Li>
+      ))}
+      <Li>
+        <Item
+          label={`Show ${unitLabel} markers`}
+          role="menuitemcheckbox"
+          checked={p.showDistanceMarkers}
+          icon={p.showDistanceMarkers ? CheckIcon : null}
+          onSelect={run(p.onToggleDistanceMarkers)}
+        />
+      </Li>
+
+      <Subheader>Help</Subheader>
       <Li>
         <Item label="Keyboard shortcuts" onSelect={run(p.onShortcuts)} />
       </Li>

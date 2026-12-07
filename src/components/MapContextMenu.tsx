@@ -35,7 +35,7 @@ export interface MapContextMenuProps {
 
 const LEG_MODES: { id: RoutingMode; label: string }[] = [
   { id: "foot", label: "Foot" },
-  { id: "bike", label: "Road bike" },
+  { id: "bike", label: "Bike" },
   { id: "car", label: "Car" },
   { id: "manual", label: "Manual" },
 ];

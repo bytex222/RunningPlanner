@@ -59,7 +59,7 @@ export default function HelpDialog({
       <H>Routing modes</H>
       <ul className="my-3 pl-6">
         <li><I><WalkIcon /></I> Foot: shortest walkable roads, paths and trails, in either direction.</li>
-        <li><I><BikeIcon /></I> Road bike: roads suited to cycling, respecting one-way streets.</li>
+        <li><I><BikeIcon /></I> Bike: roads suited to cycling, respecting one-way streets.</li>
         <li><I><CarIcon /></I> Car: fastest roads for driving.</li>
         <li><I><StraightLineIcon /></I> Manual: straight lines, for off-road sections.</li>
       </ul>
