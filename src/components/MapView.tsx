@@ -8,6 +8,7 @@ import type {
   MapMouseEvent,
   MapTouchEvent,
 } from "maplibre-gl";
+import type { FeatureCollection } from "geojson";
 import type { LngLat, MapStyleId, Waypoint } from "@/types/route";
 import { distanceMarkers } from "@/lib/geo";
 import { applyBasemapMode, getBasemapStyle, handleMissingImages } from "@/lib/terrain";
@@ -63,7 +64,7 @@ const SRC_INSERT = "insert-preview";
 const SRC_HOVER = "hover-point";
 const SRC_SELECTION = "selection";
 
-type FC = GeoJSON.FeatureCollection;
+type FC = FeatureCollection;
 const EMPTY: FC = { type: "FeatureCollection", features: [] };
 
 function pointFC(positions: LngLat[]): FC {
