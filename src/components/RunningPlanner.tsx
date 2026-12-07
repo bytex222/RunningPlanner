@@ -82,7 +82,21 @@ const MAP_STYLES: MapStyleId[] = ["roads", "terrain", "satellite"];
 const MAX_IMPORT_POINTS = 250;
 
 export default function RunningPlanner() {
-  const route = useRoute();
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  /** Show a toast; it replaces any current one and hides after `ms`. */
+  const flash = useCallback((msg: string, ms = 2500) => {
+    window.clearTimeout(toastTimer.current);
+    setToast(msg);
+    toastTimer.current = window.setTimeout(() => setToast((t) => (t === msg ? null : t)), ms);
+  }, []);
+  /** Hide the toast, but only if it is still showing `msg`. */
+  const dismissToast = useCallback((msg: string) => setToast((t) => (t === msg ? null : t)), []);
+
+  const route = useRoute({
+    // The leg is drawn straight for now and retried on the next edit.
+    onRoutingError: () => flash("Couldn't reach the routing service — showing straight lines for now", 5000),
+  });
   const compact = useCompact();
   const [map, setMap] = useState<MlMap | null>(null);
   const [units, setUnits] = useState<Units>("km");
@@ -99,7 +113,6 @@ export default function RunningPlanner() {
   const [drag, setDrag] = useState({ dragging: false, overDelete: false });
   const [hoverPoint, setHoverPoint] = useState<{ position: LngLat; label: string } | null>(null);
   const [geo, setGeo] = useState<"idle" | "active" | "error">("idle");
-  const [toast, setToast] = useState<string | null>(null);
   const [center, setCenter] = useState<LngLat | undefined>(undefined);
   const [elevation, setElevation] = useState<{ line: LngLat[] | null; samples: ElevationSample[]; error: boolean; nonce: number }>({
     line: null,
@@ -146,16 +159,6 @@ export default function RunningPlanner() {
       }),
     [compact],
   );
-
-  const toastTimer = useRef<number | undefined>(undefined);
-  /** Show a toast; it replaces any current one and hides after `ms`. */
-  const flash = useCallback((msg: string, ms = 2500) => {
-    window.clearTimeout(toastTimer.current);
-    setToast(msg);
-    toastTimer.current = window.setTimeout(() => setToast((t) => (t === msg ? null : t)), ms);
-  }, []);
-  /** Hide the toast, but only if it is still showing `msg`. */
-  const dismissToast = useCallback((msg: string) => setToast((t) => (t === msg ? null : t)), []);
 
   // ---------- map helpers ----------
   const fit = useCallback(

@@ -15,10 +15,17 @@ export function straightLeg(a: LngLat, b: LngLat): RouteLeg {
   return { coordinates: [a, b], distance: haversine(a, b), mode: "manual" };
 }
 
+/** OSRM answers that mean "these points can't be routed": retrying won't help. */
+const NO_ROUTE_CODES = new Set(["NoRoute", "NoSegment"]);
+
 /**
- * Route a single leg. Falls back to a straight line if routing fails.
- * The snapped geometry is bracketed with the exact clicked points so the line
- * visually reaches each waypoint marker.
+ * Route a single leg. The snapped geometry is bracketed with the exact clicked
+ * points so the line visually reaches each waypoint marker.
+ *
+ * When the points genuinely can't be routed this resolves to a straight leg.
+ * When the service itself fails (network error, 5xx, rate limit) it rejects,
+ * so the caller can show a placeholder and retry later instead of keeping a
+ * straight line for good.
  */
 export async function routeLeg(
   a: LngLat,
@@ -28,18 +35,14 @@ export async function routeLeg(
 ): Promise<RouteLeg> {
   if (mode === "manual") return straightLeg(a, b);
   const url = `${PROFILE_URL[mode]}/${a[0]},${a[1]};${b[0]},${b[1]}?overview=full&geometries=geojson&steps=false`;
-  try {
-    const res = await fetch(url, { signal });
-    if (!res.ok) throw new Error(`routing ${res.status}`);
-    const json = await res.json();
-    const route = json.routes?.[0];
-    if (!route) throw new Error("no route");
-    const coords = route.geometry.coordinates as LngLat[];
-    const full: LngLat[] = [a, ...coords, b];
-    const connectors = haversine(a, coords[0]) + haversine(coords[coords.length - 1], b);
-    return { coordinates: full, distance: route.distance + connectors, mode };
-  } catch (err) {
-    if ((err as Error).name === "AbortError") throw err;
-    return straightLeg(a, b);
-  }
+  const res = await fetch(url, { signal });
+  const json = await res.json().catch(() => null);
+  if (NO_ROUTE_CODES.has(json?.code)) return straightLeg(a, b);
+  if (!res.ok) throw new Error(`routing ${res.status}`);
+  const route = json?.routes?.[0];
+  const coords = route?.geometry?.coordinates as LngLat[] | undefined;
+  if (!coords?.length) return straightLeg(a, b);
+  const full: LngLat[] = [a, ...coords, b];
+  const connectors = haversine(a, coords[0]) + haversine(coords[coords.length - 1], b);
+  return { coordinates: full, distance: route.distance + connectors, mode };
 }

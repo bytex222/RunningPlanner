@@ -19,16 +19,23 @@ interface History {
 
 type Action =
   | { type: "commit"; next: RouteState }
+  /**
+   * Derive the next state from the latest one (not a render-time snapshot), so
+   * edits fired in quick succession, e.g. GPS fixes, never overwrite each other.
+   * Returning null means "no change" and adds no undo step.
+   */
+  | { type: "update"; fn: (s: RouteState) => RouteState | null }
   | { type: "undo" }
-  | { type: "redo" }
-  | { type: "replacePresent"; next: RouteState };
+  | { type: "redo" };
 
 function reducer(h: History, a: Action): History {
   switch (a.type) {
     case "commit":
       return { past: [...h.past, h.present], present: a.next, future: [] };
-    case "replacePresent":
-      return { ...h, present: a.next };
+    case "update": {
+      const next = a.fn(h.present);
+      return next ? { past: [...h.past, h.present], present: next, future: [] } : h;
+    }
     case "undo":
       if (!h.past.length) return h;
       return { past: h.past.slice(0, -1), present: h.past[h.past.length - 1], future: [h.present, ...h.future] };
@@ -36,6 +43,12 @@ function reducer(h: History, a: Action): History {
       if (!h.future.length) return h;
       return { past: [...h.past, h.present], present: h.future[0], future: h.future.slice(1) };
   }
+}
+
+function withoutKey(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(set);
+  next.delete(key);
+  return next;
 }
 
 let idSeq = 0;
@@ -95,7 +108,16 @@ export interface UseRoute {
   load: (points: { position: LngLat; mode: RoutingMode }[], outAndBack?: boolean) => void;
 }
 
-export function useRoute(): UseRoute {
+export interface UseRouteOptions {
+  /** Called when the routing service fails for a leg (it is shown straight and retried on the next edit). */
+  onRoutingError?: () => void;
+}
+
+export function useRoute({ onRoutingError }: UseRouteOptions = {}): UseRoute {
+  const onErrorRef = useRef(onRoutingError);
+  useEffect(() => {
+    onErrorRef.current = onRoutingError;
+  }, [onRoutingError]);
   const [hist, dispatch] = useReducer(reducer, {
     past: [],
     present: { waypoints: [], outAndBack: false },
@@ -106,6 +128,9 @@ export function useRoute(): UseRoute {
   const [cache, setCache] = useState<ReadonlyMap<string, RouteLeg>>(() => new Map());
   const cacheRef = useRef(cache);
   const inflight = useRef(new Set<string>());
+  // Legs whose last routing attempt failed (service down / rate limited). Not cached,
+  // so the next edit retries them.
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     cacheRef.current = cache;
   }, [cache]);
@@ -118,105 +143,122 @@ export function useRoute(): UseRoute {
     return { out, back };
   }, [waypoints, outAndBack]);
 
-  // Kick off routing for any leg not yet cached.
+  // Kick off routing for any leg not yet cached (including ones that failed before).
   useEffect(() => {
     for (const pair of [...pairs.out, ...pairs.back]) {
       const key = legKey(pair);
       if (cacheRef.current.has(key) || inflight.current.has(key)) continue;
       inflight.current.add(key);
-      routeLeg(pair.a, pair.b, pair.mode)
-        .catch(() => straightLeg(pair.a, pair.b))
-        .then((leg) => {
+      routeLeg(pair.a, pair.b, pair.mode).then(
+        (leg) => {
           inflight.current.delete(key);
           setCache((prev) => new Map(prev).set(key, leg));
-        });
+          setFailed((prev) => (prev.has(key) ? withoutKey(prev, key) : prev));
+        },
+        () => {
+          inflight.current.delete(key);
+          setFailed((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
+          onErrorRef.current?.();
+        },
+      );
     }
   }, [pairs]);
 
   const { legs, returnLegs, routing } = useMemo(() => {
-    // Legs still being routed show as straight placeholders.
+    // Legs still being routed (or whose routing failed) show as straight placeholders.
     const resolve = (list: LegPair[]) =>
       list.map((pair): RouteLeg => cache.get(legKey(pair)) ?? { ...straightLeg(pair.a, pair.b), mode: pair.mode });
-    const routing = [...pairs.out, ...pairs.back].some((pair) => !cache.has(legKey(pair)));
-    return { legs: resolve(pairs.out), returnLegs: resolve(pairs.back), routing };
-  }, [pairs, cache]);
+    const keys = [...pairs.out, ...pairs.back].map(legKey);
+    return {
+      legs: resolve(pairs.out),
+      returnLegs: resolve(pairs.back),
+      routing: keys.some((k) => !cache.has(k) && !failed.has(k)),
+    };
+  }, [pairs, cache, failed]);
 
   const line = useMemo(() => {
     if (waypoints.length === 1) return [waypoints[0].position];
     return flattenLegs([...legs, ...returnLegs]);
   }, [legs, returnLegs, waypoints]);
 
-  const commit = useCallback(
-    (next: Waypoint[]) => dispatch({ type: "commit", next: { waypoints: next, outAndBack } }),
-    [outAndBack],
+  /** Apply `fn` to the latest waypoints; return null from it for "no change". */
+  const edit = useCallback(
+    (fn: (w: Waypoint[]) => Waypoint[] | null) =>
+      dispatch({
+        type: "update",
+        fn: (s) => {
+          const next = fn(s.waypoints);
+          return next ? { ...s, waypoints: next } : null;
+        },
+      }),
+    [],
   );
 
   const toggleOutAndBack = useCallback(
-    () => dispatch({ type: "commit", next: { waypoints, outAndBack: !outAndBack } }),
-    [waypoints, outAndBack],
+    () => dispatch({ type: "update", fn: (s) => ({ ...s, outAndBack: !s.outAndBack }) }),
+    [],
   );
 
   const addPoint = useCallback(
-    (p: LngLat, m?: RoutingMode) => commit([...waypoints, { id: newId(), position: p, mode: m ?? mode }]),
-    [waypoints, mode, commit],
+    (p: LngLat, m?: RoutingMode) => edit((w) => [...w, { id: newId(), position: p, mode: m ?? mode }]),
+    [mode, edit],
   );
 
   const insertPoint = useCallback(
-    (legIndex: number, p: LngLat) => {
-      const next = waypoints.slice();
-      const after = next[legIndex + 1];
-      if (!after) return;
-      next.splice(legIndex + 1, 0, { id: newId(), position: p, mode: after.mode });
-      commit(next);
-    },
-    [waypoints, commit],
+    (legIndex: number, p: LngLat) =>
+      edit((w) => {
+        const after = w[legIndex + 1];
+        if (!after) return null;
+        const next = w.slice();
+        next.splice(legIndex + 1, 0, { id: newId(), position: p, mode: after.mode });
+        return next;
+      }),
+    [edit],
   );
 
   const movePoint = useCallback(
-    (index: number, p: LngLat) => {
-      const next = waypoints.slice();
-      if (!next[index]) return;
-      next[index] = { ...next[index], position: p };
-      commit(next);
-    },
-    [waypoints, commit],
+    (index: number, p: LngLat) =>
+      edit((w) => {
+        if (!w[index]) return null;
+        const next = w.slice();
+        next[index] = { ...w[index], position: p };
+        return next;
+      }),
+    [edit],
   );
 
   const removePoint = useCallback(
-    (index: number) => {
-      if (!waypoints[index]) return;
-      commit(waypoints.filter((_, i) => i !== index));
-    },
-    [waypoints, commit],
+    (index: number) => edit((w) => (w[index] ? w.filter((_, i) => i !== index) : null)),
+    [edit],
   );
 
   const setLegMode = useCallback(
-    (legIndex: number, m: RoutingMode) => {
-      const target = waypoints[legIndex + 1];
-      if (!target || target.mode === m) return;
-      const next = waypoints.slice();
-      next[legIndex + 1] = { ...target, mode: m };
-      commit(next);
-    },
-    [waypoints, commit],
+    (legIndex: number, m: RoutingMode) =>
+      edit((w) => {
+        const target = w[legIndex + 1];
+        if (!target || target.mode === m) return null;
+        const next = w.slice();
+        next[legIndex + 1] = { ...target, mode: m };
+        return next;
+      }),
+    [edit],
   );
 
-  const removeLast = useCallback(() => {
-    if (waypoints.length) commit(waypoints.slice(0, -1));
-  }, [waypoints, commit]);
+  const removeLast = useCallback(() => edit((w) => (w.length ? w.slice(0, -1) : null)), [edit]);
 
-  const clear = useCallback(() => {
-    if (waypoints.length) commit([]);
-  }, [waypoints, commit]);
+  const clear = useCallback(() => edit((w) => (w.length ? [] : null)), [edit]);
 
-  const reverse = useCallback(() => {
-    if (waypoints.length < 2) return;
-    // Leg modes travel with the legs: the mode arriving at reversed[i] is the
-    // mode that originally arrived at reversed[i-1]'s original successor.
-    const rev = waypoints.slice().reverse();
-    const next = rev.map((w, i) => ({ ...w, mode: i === 0 ? w.mode : rev[i - 1].mode }));
-    commit(next);
-  }, [waypoints, commit]);
+  const reverse = useCallback(
+    () =>
+      edit((w) => {
+        if (w.length < 2) return null;
+        // Leg modes travel with the legs: the mode arriving at reversed[i] is the
+        // mode that originally arrived at reversed[i-1]'s original successor.
+        const rev = w.slice().reverse();
+        return rev.map((p, i) => ({ ...p, mode: i === 0 ? p.mode : rev[i - 1].mode }));
+      }),
+    [edit],
+  );
 
   const undo = useCallback(() => dispatch({ type: "undo" }), []);
   const redo = useCallback(() => dispatch({ type: "redo" }), []);
