@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "clone-website": {
+      "commit": "98e0b9e705419b684748b8931ea55d66c3d0374d",
+      "computedHash": "b20e41e49434511414579b7bbb9f6e2cb29ab99f97382c2f749d5f81eeab7510",
+      "skillPath": "skills/clone-website/SKILL.md",
+      "source": "julianromli/ai-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
