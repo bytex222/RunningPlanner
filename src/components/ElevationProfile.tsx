@@ -198,7 +198,7 @@ export default function ElevationProfile(p: ElevationProfileProps) {
       const grade = gradeAt(samples, best);
       onHover({
         position: s.position,
-        label: `${dist.toFixed(1)}${units}${Math.round(elev)}${eu} ${Math.round(grade) || 0}% grade`,
+        label: `${dist.toFixed(1)}${units} ${Math.round(elev)}${eu} ${Math.round(grade) || 0}% grade`,
       });
     }
   };
@@ -357,7 +357,7 @@ export default function ElevationProfile(p: ElevationProfileProps) {
         </svg>
       )}
       {hasData && !loading && !error && (
-        <div className="pointer-events-none absolute right-[4px] top-0 text-[13px] font-bold text-black max-[400px]:text-[11px]">
+        <div className="pointer-events-none absolute right-[4px] top-0 whitespace-nowrap text-[13px] font-bold text-black max-[400px]:text-[11px]">
           <span style={{ marginRight: 5 }}>
             <Icon path={UP_PATH} />
             <span style={numStyle}>

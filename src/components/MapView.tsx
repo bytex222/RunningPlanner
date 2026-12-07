@@ -11,6 +11,9 @@ import type {
 import type { LngLat, Waypoint } from "@/types/route";
 import { distanceMarkers } from "@/lib/geo";
 
+// Worker is copied to /public by scripts/copy-maplibre-worker.mjs (predev/prebuild).
+if (typeof window !== "undefined") maplibregl.setWorkerUrl("/maplibre/maplibre-gl-worker.mjs");
+
 export interface MapViewProps {
   waypoints: Waypoint[];
   line: LngLat[];
@@ -50,6 +53,10 @@ function pointFC(positions: LngLat[]): FC {
   };
 }
 
+/** Reference shows every 10 units when zoomed far out, every 5 around zoom 10, every 1 when zoomed in. */
+const everyNth = (n: number) => ["case", ["==", ["%", ["get", "k"], n], 0], 1, 0];
+const KM_VISIBLE = ["step", ["zoom"], everyNth(10), 9, everyNth(5), 11, 1] as unknown as number;
+
 function lineFC(line: LngLat[]): FC {
   if (line.length < 2) return EMPTY;
   return {
@@ -63,9 +70,10 @@ function lineFC(line: LngLat[]): FC {
 function markersFC(line: LngLat[], units: "km" | "mi"): FC {
   return {
     type: "FeatureCollection",
-    features: distanceMarkers(line, units).map((m) => ({
+    // One marker per unit; density is thinned by zoom in the layer paint (see KM_VISIBLE).
+    features: distanceMarkers(line, units, 1).map((m) => ({
       type: "Feature",
-      properties: { label: m.label },
+      properties: { label: m.label, k: Number(m.label) },
       geometry: { type: "Point", coordinates: m.position },
     })),
   };
@@ -242,6 +250,8 @@ export default function MapView(props: MapViewProps) {
     };
 
     const ensureLayers = () => {
+      // Grey land tone closer to the reference basemap (#ebebeb) than liberty's cream.
+      if (map.getLayer("background")) map.setPaintProperty("background", "background-color", "#ebebeb");
       if (!map.hasImage("km-box")) {
         const img = makeKmBox();
         if (img) {
@@ -301,7 +311,7 @@ export default function MapView(props: MapViewProps) {
             "icon-text-fit": "both",
             "icon-text-fit-padding": [1, 3, 1, 3],
           },
-          paint: { "text-color": "#6e6ef8" },
+          paint: { "text-color": "#6e6ef8", "text-opacity": KM_VISIBLE, "icon-opacity": KM_VISIBLE },
         });
       }
       if (!map.getLayer("waypoints")) {
@@ -593,7 +603,8 @@ export default function MapView(props: MapViewProps) {
 
   return (
     <main aria-label="map" className="absolute inset-0">
-      <div ref={containerRef} className="absolute inset-0" />
+      {/* inline style: maplibre-gl.css (unlayered) sets .maplibregl-map{position:relative}, which beats Tailwind utilities */}
+      <div ref={containerRef} style={{ position: "absolute", inset: 0 }} />
       <div
         ref={labelRef}
         className="ctrl-tooltip absolute z-10 pointer-events-none"

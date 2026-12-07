@@ -131,13 +131,25 @@ body {
   font-size: 16px;
   color: #000;
 }
-button,
-input {
-  font: inherit;
-  color: inherit;
+/* Reference uses browser-default line-height and normalize.css form controls.
+   Layered so Tailwind utilities still win (an unlayered `font:` shorthand would reset line-height). */
+@layer base {
+  html {
+    line-height: normal;
+  }
+  button,
+  input {
+    font-family: inherit;
+    font-size: 100%;
+    line-height: 1.15;
+    color: inherit;
+  }
 }
 
 /* ---------- Shared primitives (exact target values) ---------- */
+/* In @layer components so Tailwind utilities on the same element can override them. */
+@layer components {
+
 .shadow-1 {
   box-shadow: var(--shadow-1);
 }
@@ -263,6 +275,8 @@ input {
   font-weight: 700;
   white-space: nowrap;
   pointer-events: none;
+}
+
 }
 
 /* MapLibre: hide default attribution (we render our own) */

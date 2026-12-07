@@ -191,22 +191,36 @@ export default function RunningPlanner() {
   }, [map, mapStyle]);
 
   // ---------- URL hash <-> route ----------
+  const lastHash = useRef<string | null>(null);
+  const loadFromHash = useCallback(() => {
+    const m = /^#\/route\/(.+)$/.exec(window.location.hash);
+    if (!m) return;
+    const pts = decodeRoute(decodeURIComponent(m[1]));
+    if (pts.length) {
+      route.load(pts);
+      fit(pts.map((p) => p.position));
+    }
+  }, [route, fit]);
+
   useEffect(() => {
     if (!map || hydrated.current) return;
     hydrated.current = true;
-    const m = /^#\/route\/(.+)$/.exec(window.location.hash);
-    if (m) {
-      const pts = decodeRoute(decodeURIComponent(m[1]));
-      if (pts.length) {
-        route.load(pts);
-        fit(pts.map((p) => p.position));
-      }
-    }
-  }, [map, route, fit]);
+    loadFromHash();
+  }, [map, loadFromHash]);
+
+  // A link pasted into an already-open tab only changes the hash; load it too.
+  useEffect(() => {
+    const onHash = () => {
+      if (window.location.hash !== lastHash.current) loadFromHash();
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [loadFromHash]);
 
   useEffect(() => {
     if (!hydrated.current) return;
     const hash = waypoints.length ? `#/route/${encodeRoute(waypoints)}` : "#/create";
+    lastHash.current = hash;
     if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
   }, [waypoints]);
 

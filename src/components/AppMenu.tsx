@@ -70,7 +70,7 @@ function Item({ label, icon: Icon, disabled, role = "menuitem", checked, onSelec
       disabled={disabled}
       onClick={onSelect}
       className={cn(
-        "flex w-full cursor-pointer select-none items-center whitespace-nowrap border-0 bg-transparent px-[8px] py-[7px] text-left leading-[18px] text-inherit",
+        "flex w-full cursor-pointer select-none items-center whitespace-nowrap border-0 bg-transparent px-[8px] py-[4px] text-left [line-height:normal] text-inherit",
         "hover:bg-[rgba(0,0,0,.1)] active:bg-[rgba(0,0,0,.2)]",
         "disabled:cursor-default disabled:bg-transparent disabled:text-[rgba(0,0,0,.12)]"
       )}

@@ -192,6 +192,7 @@ export default function SearchBox({ near, onSelect, autoFocus, fluid, className 
           ref={inputRef}
           type="text"
           placeholder="Search"
+            size={1}
           role="combobox"
           aria-expanded={showList}
           aria-autocomplete="list"
@@ -237,15 +238,15 @@ export default function SearchBox({ near, onSelect, autoFocus, fluid, className 
                 aria-selected={isFocused}
                 onClick={() => select(r)}
                 className={cn(
-                  "flex cursor-pointer items-center overflow-hidden px-2 py-1.5 text-[16px] leading-[18px] whitespace-nowrap select-none",
+                  "flex cursor-pointer items-center overflow-hidden px-2 py-1.5 leading-[18px] whitespace-nowrap select-none",
                   isFocused
                     ? "bg-[rgba(0,0,0,.1)] hover:bg-[rgba(0,0,0,.15)]"
                     : "hover:bg-[rgba(0,0,0,.04)]",
                   "active:bg-[rgba(0,0,0,.2)]",
                 )}
               >
-                <PlaceIcon className="mr-1 shrink-0 text-[24px] text-[rgba(0,0,0,.3)]" />
-                <div className="min-w-0 truncate">{highlight(r.label, resultsQuery)}</div>
+                <PlaceIcon className="my-0 mr-[12px] ml-[2px] shrink-0 text-[18px] text-[rgba(0,0,0,.3)]" />
+                <div className="min-w-0 truncate text-[14px]">{highlight(r.label, resultsQuery)}</div>
               </div>
             );
           })}

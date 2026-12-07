@@ -38,14 +38,13 @@ export function totalDistance(legs: RouteLeg[]): number {
 export const METRES_PER_UNIT: Record<Units, number> = { km: 1000, mi: 1609.344 };
 
 /**
- * Distance label as shown in the reference badge:
- * 0 -> "0", <10 -> 2 decimals ("8.49"), <100 -> 1 decimal ("52.5"), else integer.
- * Trailing zeros are trimmed ("13.70" -> "13.7").
+ * Distance label as shown in the reference badge ("8.49", "13.67", "52.5"):
+ * 0 -> "0", <100 -> 2 decimals, <1000 -> 1 decimal, else integer; trailing zeros trimmed.
  */
 export function formatDistanceValue(metres: number, units: Units): string {
   const v = metres / METRES_PER_UNIT[units];
   if (v === 0) return "0";
-  const decimals = v < 10 ? 2 : v < 100 ? 1 : 0;
+  const decimals = v < 100 ? 2 : v < 1000 ? 1 : 0;
   return String(Number(v.toFixed(decimals)));
 }
 
